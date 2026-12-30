@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300">
+  <title>Gateway Switch · Windows IPv4</title>
+  <desc>A moonlit suspension bridge carries the active route between two network nodes, echoing the Windows application's gateway switch.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".2"><stop stop-color="#0c1621"/><stop offset=".53" stop-color="#10293c"/><stop offset="1" stop-color="#155765"/></linearGradient>
+    <radialGradient id="mist"><stop stop-color="#8af6de" stop-opacity=".8"/><stop offset="1" stop-color="#6ddaef" stop-opacity="0"/></radialGradient>
+    <linearGradient id="water" x2="0" y2="1"><stop stop-color="#124052"/><stop offset="1" stop-color="#0c1b2c"/></linearGradient>
+    <clipPath id="edge"><rect width="1200" height="300" rx="24"/></clipPath>
+    <g id="tower" fill="#0a1b2b"><path d="M-9 0h18l4 154h-26z"/><path d="M-13 20h26v8h-26zm-5 112h36v26h-36z"/><path d="M-3 0h6v111h-6z" fill="#376779"/><circle r="6" fill="#b4fff1"/></g>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="1200" height="300" fill="url(#sky)"/>
+    <ellipse cx="937" cy="116" rx="296" ry="237" fill="url(#mist)"/>
+    <circle cx="937" cy="100" r="49" fill="#d9fff4"/>
+    <path fill="#236071" d="M503 220l176-81 62 34 71-45 67 35 29-12 37 18 122-62 35 7 98-53v174H503z"/>
+    <path fill="#163d52" d="M510 244l136-86 101 44 94-37 74 39 93-35 25 11 167-71v139z"/>
+    <path fill="url(#water)" d="M501 217h699v83H501z"/>
+    <path fill="#0d2031" d="M0 232l289-20 86 13 117-35 72 15 109-27 83 40-104 20-53 29 80 33H0zm1200-88l-100 44-38 32 81 6-49 20-54 14-37 40h197z"/>
+    <g fill="none" stroke="#95efea" stroke-linecap="round" opacity=".54">
+      <path stroke-width="3" d="M898 224h77m-56 6h70m-111 7h71m-45 6h61m-34 9h42m-84 7h67m-31 9h17m-36 10h25"/>
+      <path d="M803 231h42m145 8h51m-58 16h29m-220 8h89m-135 16h78m146-8h16m-57 16h18"/>
+    </g>
+    <g stroke="#0a1b2b" fill="none">
+      <path stroke-width="5" d="M605 194Q730 188 792 66Q931 251 1070 66Q1121 148 1206 169"/>
+      <path stroke-width="2" d="M695 171v26m25-43v43m24-64v64m24-94v94m50-100v100m24-76v76m24-59v59m24-48v48m24-41v41m24-40v40m24-43v43m24-53v53m24-67v67m24-90v90m60-99v99m24-79v79m24-61v61"/>
+      <path stroke-width="12" d="M608 199h592"/>
+    </g>
+    <use href="#tower" x="792" y="66"/><use href="#tower" x="1070" y="66"/>
+    <path d="M667 196h478" fill="none" stroke="#62efd6" stroke-width="4"/>
+    <g stroke="#70f8e5" fill="#10283c" stroke-width="4"><circle cx="792" cy="196" r="10"/><circle cx="1070" cy="196" r="10"/></g>
+    <g stroke="#f6fffd" fill="none" stroke-width="4" stroke-linejoin="round"><path d="M917 188l9 8-9 8m16-16 9 8-9 8"/></g>
+    <g font-family="'Segoe UI', system-ui, sans-serif">
+      <g transform="translate(57 54)"><rect width="55" height="55" rx="16" fill="#0c9188"/><path d="M12 21h30l-8-8m8 21H12l8 8" stroke="#f4fffc" fill="none" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></g>
+      <text x="132" y="90" fill="#76ebda" font-size="23" font-weight="600" letter-spacing="3">WINDOWS  /  IPv4</text>
+      <text x="51" y="190" fill="#f4fffc" font-size="78" font-weight="700" letter-spacing="-3">Gateway Switch</text>
+      <text x="57" y="246" font-size="26" font-weight="500" fill="#bed8e2">Two gateways. Automatic failover.</text>
+    </g>
+  </g>
+</svg>

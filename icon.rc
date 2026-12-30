@@ -1,0 +1,44 @@
+#include <winresrc.h>
+1 ICON "gateway.ico"
+1 VERSIONINFO
+FILEVERSION 4,0,0,0
+PRODUCTVERSION 4,0,0,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "zaxchou\0"
+   VALUE "FileDescription", "Gateway Switch\0"
+   VALUE "FileVersion", "4.0.0\0"
+   VALUE "OriginalFilename", "gateway-switch.exe\0"
+   VALUE "ProductName", "Gateway Switch\0"
+   VALUE "ProductVersion", "4.0.0\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
+
+101 DIALOGEX 0, 0, 282, 192
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Gateway Switch"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+ LTEXT "", 201, 14, 12, 254, 16, SS_NOPREFIX
+ LTEXT "", 202, 14, 38, 112, 14
+ EDITTEXT 301, 127, 34, 141, 18, ES_AUTOHSCROLL
+ LTEXT "", 203, 14, 62, 112, 14
+ EDITTEXT 302, 127, 58, 141, 18, ES_NUMBER
+ LTEXT "", 204, 14, 86, 112, 14
+ EDITTEXT 303, 127, 82, 141, 18, ES_AUTOHSCROLL
+ LTEXT "", 205, 14, 110, 112, 14
+ EDITTEXT 304, 127, 106, 141, 18, ES_AUTOHSCROLL
+ LTEXT "", 206, 14, 132, 254, 28
+ DEFPUSHBUTTON "Save", 1, 136, 162, 63, 20
+ PUSHBUTTON "Cancel", 2, 205, 162, 63, 20
+END

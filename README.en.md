@@ -1,0 +1,51 @@
+<p align="right"><a href="./README.md">简体中文</a> · <strong>English</strong></p>
+
+<p align="center">
+  <img src="./assets/readme/gateway.svg" width="100%" alt="Gateway Switch for Windows · IPv4 switching and automatic failover">
+</p>
+
+**Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router.
+
+**[Download for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.0.0/GatewaySwitch-4.0.0-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.0.0) · [Build from source](./docs/build.md)
+
+<p align="center">
+  <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
+</p>
+
+Screenshots use documentation addresses. The app ships without a LAN address or gateway preset.
+
+## Get started
+
+Use Windows 10 or 11 x64 with two IPv4 gateways on the same subnet. Extract the portable ZIP and run `gateway-switch.exe`. This pre-release is unsigned. Record the original settings and make your first change on a computer you can access locally.
+
+1. **Select the adapter** on Switch. Check its address, prefix and default gateway on Network.
+2. **Open Addresses.** Enter a static IPv4 address reserved for this PC, its prefix length and both gateway addresses. All three hosts must be distinct and on the same subnet. Saving pins the adapter and stores the profile without applying it.
+3. **Choose a gateway** and review the adapter, IP and DNS before approving the change. The app reads back the Windows settings. Right-click the tray icon for subsequent switches.
+
+| Choice | IPv4 address | DNS |
+| --- | --- | --- |
+| Alternate gateway | Saved static address | Main router by default, or the alternate with DNS follows gateway |
+| Main router | Same static address | Main router |
+| Automatic | DHCP | Automatic |
+
+Reserve the address on your router or choose an unused address outside the DHCP pool. A mask of `255.255.255.0` corresponds to prefix `24`. The app checks for conflicts with other local adapters only. Switching replaces previous settings. Restoring DHCP requires a DHCP server and cannot recover earlier manual settings.
+
+## Automatic failover
+
+Enable Failover for the selected adapter and keep the app in the tray. The default interval is **30 seconds**. Choose 10, 15, 30, 60, 120, 180 or 300 seconds.
+
+Monitoring runs only when the protected adapter has exactly the saved static address, prefix and alternate gateway. The first failure triggers two quick retries. After three failed samples and a successful local check of the main router, the app keeps the static address and changes both gateway and DNS to the main router. Timeouts, retries and Windows changes take additional time. Switch back manually when ready.
+
+A responsive router does not guarantee internet access. An upstream outage, VPN or blocked probes can trigger failover. Quitting or sleeping suspends monitoring.
+
+## Start at sign-in
+
+Startup is off by default. Standard startup uses the current executable and prompts for elevation when monitoring is enabled. With an administrator account, enable Failover and choose **Preferences → Start at sign-in → Administrator** to use a protected copy in Program Files. A scheduled task launches the whole app with elevated privileges when that user signs in. No password is stored. Manual launches can still prompt for approval.
+
+After an upgrade, exit the old instance, run the new version and reselect Administrator to refresh the copy. Choose Off before removing the app to delete the task.
+
+## Privacy and license
+
+Profiles stay in `%LOCALAPPDATA%\GatewaySwitch\settings.json`. Diagnostics ping your gateway and `223.5.5.5`. Failover may query `119.29.29.29` or your routers for the A record of `example.com`. Remove network details from screenshots and never attach your settings file to an issue.
+
+[MIT](./LICENSE) · Native Rust and Win32. Portions of the window renderer and tests are adapted from Fermata. See [Fermata license](./LICENSE-Fermata) and [third-party notices](./THIRD-PARTY.txt).

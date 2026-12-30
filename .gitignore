@@ -1,0 +1,13 @@
+/target/
+*.log
+*.pdb
+*.exe
+.DS_Store
+settings.json
+*.tmp
+.env*
+gwswitch_rs_*.txt
+*.zip
+*.local.*
+.vscode/
+.idea/
