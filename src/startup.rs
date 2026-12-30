@@ -17,8 +17,8 @@ use windows::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND},
     Security::{
-        Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenUser, TOKEN_QUERY,
-        TOKEN_USER,
+        Authorization::ConvertSidToStringSidW, GetTokenInformation, LookupAccountNameW, TokenUser,
+        PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
     UI::Shell::{FOLDERID_ProgramFiles, IsUserAnAdmin, SHGetKnownFolderPath},
@@ -50,13 +50,48 @@ pub fn user_sid() -> io::Result<String> {
             return Err(error);
         }
         let sid = (*data.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        let mut value = null_mut();
-        if ConvertSidToStringSidW(sid, &mut value) == 0 {
+        sid_text(sid)
+    }
+}
+
+unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut value = null_mut();
+    if ConvertSidToStringSidW(sid, &mut value) == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let text = PWSTR(value).to_string();
+    LocalFree(value.cast());
+    text.map_err(io::Error::other)
+}
+
+// Task Scheduler may canonicalize a SID into a local or domain account name.
+// Resolve both forms back to the same identity before accepting the task.
+fn matches_user(user: &BSTR, expected: &str) -> io::Result<bool> {
+    if user == expected {
+        return Ok(true);
+    }
+    if user.is_empty() || user.contains(&0) {
+        return Ok(false);
+    }
+    let mut sid = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+    let mut len = SECURITY_MAX_SID_SIZE;
+    let mut domain = [0u16; 256];
+    let mut domain_len = domain.len() as u32;
+    let mut kind = 0;
+    unsafe {
+        if LookupAccountNameW(
+            std::ptr::null(),
+            user.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
-        let text = PWSTR(value).to_string();
-        LocalFree(value.cast());
-        text.map_err(io::Error::other)
+        Ok(sid_text(sid.as_mut_ptr().cast())? == expected)
     }
 }
 
@@ -198,7 +233,12 @@ impl Scheduler {
             let mut logon = TASK_LOGON_NONE;
             definition.Principal()?.RunLevel(&mut level)?;
             definition.Principal()?.LogonType(&mut logon)?;
+            let (mut owner, mut login) = (BSTR::new(), BSTR::new());
+            definition.Principal()?.UserId(&mut owner)?;
+            trigger.UserId(&mut login)?;
             Ok(enabled.as_bool()
+                && matches_user(&owner, &self.sid)?
+                && matches_user(&login, &self.sid)?
                 && level == TASK_RUNLEVEL_HIGHEST
                 && logon == TASK_LOGON_INTERACTIVE_TOKEN
                 && args == ARG
@@ -375,6 +415,8 @@ mod tests {
     fn identity_and_protected_destination_come_from_windows() {
         let sid = user_sid().unwrap();
         assert!(sid.starts_with("S-1-"));
+        assert!(matches_user(&BSTR::from(sid.as_str()), &sid).unwrap());
+        assert!(!matches_user(&BSTR::new(), &sid).unwrap());
         assert!(sid[2..].chars().all(|c| c.is_ascii_digit() || c == '-'));
         assert!(program_files().unwrap().is_absolute());
         assert!(set(Login::Admin, false).is_err());
@@ -407,7 +449,10 @@ mod tests {
             let mut user = BSTR::new();
             let trigger: ILogonTrigger = task.Triggers()?.get_Item(1)?.cast()?;
             trigger.UserId(&mut user)?;
-            assert_eq!(user.to_string(), scheduler.sid);
+            assert!(matches_user(&user, &scheduler.sid)?);
+            let mut owner = BSTR::new();
+            task.Principal()?.UserId(&mut owner)?;
+            assert!(matches_user(&owner, &scheduler.sid)?);
             let mut args = BSTR::new();
             let action: IExecAction = task.Actions()?.get_Item(1)?.cast()?;
             action.Arguments(&mut args)?;
