@@ -77,6 +77,24 @@ impl Watch {
     }
 }
 
+impl Settings {
+    pub(super) fn failback_prompt(&self) -> Option<String> {
+        let p = self.profile(&self.watch_guid)?;
+        let Plan::Static { gateway, dns, .. } =
+            Plan::new(Mode::Alternate, self.follow(&self.watch_guid), Some(p))?
+        else {
+            return None;
+        };
+        let main = p.main;
+        let name = &self.watch_name;
+        Some(if self.english {
+            format!("{name}\nOn failure     Main router    {main}\nOn recovery     Alternate gateway    {gateway}\nDNS after return     {dns}\n\nOnly after automatic failover, return when 3 consecutive internet checks through the alternate succeed. A manual switch cancels the pending return.\n\nChecks briefly add a host route for one public probe. Switching may interrupt connections.")
+        } else {
+            format!("{name}\n故障时回退到主路由　{main}\n恢复后切回旁路网关　{gateway}\n切回后的 DNS　　　    {dns}\n\n仅在自动回退后，旁路连续 3 轮联网成功才会切回。\n手动切换会取消本次自动切回。\n\n检测会为单个公网探测地址临时添加系统路由。\n切换可能中断现有连接。")
+        })
+    }
+}
+
 impl App {
     pub(super) unsafe fn schedule(&mut self, h: HWND) {
         KillTimer(h, TIMER);
@@ -89,7 +107,7 @@ impl App {
             self.c.watch_name.clear();
             self.c.auto_return = false;
             self.c.pending_return = None;
-            alert(
+            self.c.alert(
                 h,
                 self.c.text(
                     "未能启动自动回退，本次运行不监测。",
@@ -292,7 +310,15 @@ impl App {
             } else {
                 self.c.text("已自动回退至主路由", "Switched to main router")
             };
-            format!("{} · {action}", self.c.watch_name)
+            let address = self.c.profile(&self.c.watch_guid).map(|p| {
+                if returning {
+                    p.alternate
+                } else {
+                    p.main
+                }
+            });
+            let suffix = address.map_or_else(String::new, |ip| format!(" {ip}"));
+            format!("{action}{suffix} · {}", self.c.watch_name)
         } else {
             self.watch.last = None;
             self.watch.successes = 0;
@@ -356,7 +382,7 @@ impl App {
         let tr = |z, e| self.c.text(z, e);
         if enabling {
             let Some(a) = self.current() else {
-                alert(
+                self.c.alert(
                     h,
                     tr(
                         "请先在「切换网关」选择网卡。",
@@ -366,7 +392,7 @@ impl App {
                 return true;
             };
             let Some(profile) = self.c.profile(&a.guid) else {
-                alert(
+                self.c.alert(
                     h,
                     tr(
                         "请先为这张网卡设置地址。",
@@ -375,16 +401,17 @@ impl App {
                 );
                 return true;
             };
-            let msg=format!("{}   ·   #{}\n{}/{}    {} → {}\n\n{}",a.name,a.index,profile.address,profile.prefix,profile.alternate,profile.main,
-                tr("仅保护这张网卡。连续检测失败且主路由可用时，将自动切换网关和 DNS，默认不自动切回，可另行开启。\n\n请用当前账户授权。可在「偏好设置」选择「管理员启动」，以后登录无需再次确认。是否开启？",
-                   "Protect only this adapter. After repeated failures, switch the gateway and DNS to the available main router. Automatic return is optional.\n\nApprove with your own account. Choose Administrator in Preferences to skip prompts at sign-in. Enable failover?"));
-            if MessageBoxW(
+            let msg=format!("{}   ·   #{}\n{}    {}\n{}    {}\n\n{}",a.name,a.index,
+                tr("旁路网关","Alternate gateway"),profile.alternate,
+                tr("回退后的网关和 DNS","Gateway and DNS after failover"),profile.main,
+                tr("旁路连续 3 次检测失败且主路由可用时，自动切到主路由。恢复后如需自动切回旁路，请另行开启。\n\n请用当前账户授权。可在偏好设置中启用管理员启动，以后登录无需再次确认。",
+                   "After 3 consecutive failures, switch to the main router if available. Automatic return is optional.\n\nApprove with your own account. Choose Administrator in Preferences to skip prompts at sign-in."));
+            if !self.c.confirm(
                 h,
-                wide(&msg).as_ptr(),
-                wide("Gateway Switch").as_ptr(),
-                MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
-            ) != IDYES
-            {
+                tr("启用故障自动回退？", "Enable automatic failover?"),
+                &msg,
+                tr("开启自动回退", "Enable failover"),
+            ) {
                 return true;
             }
             next.watch_guid.clone_from(&a.guid);
@@ -396,17 +423,16 @@ impl App {
                     "关闭自动回退也会移除本程序的管理员启动任务。确认关闭？",
                     "Turning off failover also removes the administrator sign-in task. Continue?",
                 );
-                if MessageBoxW(
+                if !self.c.confirm(
                     h,
-                    wide(msg).as_ptr(),
-                    wide("Gateway Switch").as_ptr(),
-                    MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
-                ) != IDYES
-                {
+                    tr("关闭自动回退？", "Turn off failover?"),
+                    msg,
+                    tr("关闭", "Turn off"),
+                ) {
                     return true;
                 }
                 if let Err(e) = startup::remove_admin() {
-                    alert(
+                    self.c.alert(
                         h,
                         &format!(
                             "{}\n{e}",
@@ -425,7 +451,7 @@ impl App {
             next.pending_return = None;
         }
         if let Err(e) = next.save(&self.path) {
-            alert(h, &e.to_string());
+            self.c.alert(h, &e.to_string());
             return true;
         }
         if enabling && IsUserAnAdmin() == 0 {
@@ -433,9 +459,9 @@ impl App {
                 return false;
             }
             if let Err(e) = self.c.save(&self.path) {
-                alert(h, &e.to_string())
+                self.c.alert(h, &e.to_string())
             }
-            alert(
+            self.c.alert(
                 h,
                 tr(
                     "未获管理员授权，自动回退未开启。",

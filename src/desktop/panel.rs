@@ -111,11 +111,17 @@ fn buttons(v: &View) -> impl Iterator<Item = (usize, i32, i32, i32, i32)> + '_ {
         .enumerate()
         .map(|(i, id)| (id, 8, nav_y(i) - 19, 168, 38));
     let (x, y, w, h) = REFRESH;
-    let rows = v
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, (id, _, _))| (*id, LEFT, row_y(v.tab, i), RIGHT - LEFT, ROW_H));
+    let rows = v.rows.iter().enumerate().flat_map(|(i, (id, _, _))| {
+        let y = row_y(v.tab, i);
+        if *id == 33 {
+            [
+                (33, RIGHT - 210, y + 9, 97, 34),
+                (35, RIGHT - 113, y + 9, 97, 34),
+            ]
+        } else {
+            [(*id, LEFT, y, RIGHT - LEFT, ROW_H), (0, 0, 0, 0, 0)]
+        }
+    });
     nav.chain([(5, x, y, w, h)])
         .chain(rows)
         .chain([(6, 8, QUIT_Y - 18, 168, 36)])
@@ -248,7 +254,7 @@ impl Drop for Canvas {
         }
     }
 }
-fn rgb(c: u32) -> u32 {
+pub(super) fn rgb(c: u32) -> u32 {
     (c & 255) << 16 | c & 0xff00 | c >> 16
 }
 impl Canvas {
@@ -705,7 +711,7 @@ impl Canvas {
                         rule,
                     );
                 }
-                if id != 0 && enabled && hot(id) {
+                if id != 0 && id != 33 && enabled && hot(id) {
                     self.rect(
                         LEFT + 2,
                         y - ROW_H / 2 + 2,
@@ -715,7 +721,23 @@ impl Canvas {
                         hover,
                     );
                 }
-                self.text(label, LEFT + 16, y, 195, 14, selected, color, 0);
+                if matches!(id, 50 | 52) {
+                    self.text(label, LEFT + 16, y - 10, 248, 14, false, color, 0);
+                    let note = match (id, v.checked.contains(&50)) {
+                        (50, true) => tr(
+                            "连续 3 次失败且主路由可用",
+                            "3 failures and main router available",
+                        ),
+                        (50, false) => tr("开启时需管理员权限", "Requires administrator access"),
+                        (_, true) => {
+                            tr("旁路连续 3 轮联网成功", "3 successful checks via alternate")
+                        }
+                        _ => tr("请先开启自动回退", "Enable failover first"),
+                    };
+                    self.text(note, LEFT + 16, y + 10, 255, 12, false, sub, 0);
+                } else {
+                    self.text(label, LEFT + 16, y, 195, 14, selected, color, 0);
+                }
                 match id {
                     0 => self.text(
                         value,
@@ -727,15 +749,53 @@ impl Canvas {
                         if v.tab == 3 { text } else { sub },
                         DT_RIGHT,
                     ),
-                    11 | 24 | 31..=33 | 42 | 50 | 52 | 61..=63 => {
+                    33 => {
+                        let x = RIGHT - 210;
+                        self.rect(x, y - 17, 194, 34, 6, ink(0x202020, 0xeaeaea));
+                        for (id, x, name, active) in [
+                            (33, x, tr("浅色", "Light"), !v.dark),
+                            (35, x + 97, tr("深色", "Dark"), v.dark),
+                        ] {
+                            if active || hot(id) {
+                                self.rect(
+                                    x + 2,
+                                    y - 15,
+                                    93,
+                                    30,
+                                    5,
+                                    if active {
+                                        ink(0x404040, 0xffffff)
+                                    } else {
+                                        hover
+                                    },
+                                );
+                            }
+                            self.text(
+                                name,
+                                x,
+                                y,
+                                97,
+                                14,
+                                active,
+                                if active { accent } else { sub },
+                                DT_CENTER,
+                            );
+                            if active {
+                                self.rect(x + 36, y + 12, 25, 2, 1, accent);
+                            }
+                        }
+                    }
+                    11 | 24 | 31..=32 | 42 | 50 | 52 | 61..=63 => {
+                        let gateway = matches!(id, 50 | 52);
+                        let x = LEFT + if gateway { 270 } else { 212 };
                         self.text(
                             value,
-                            LEFT + 212,
+                            x,
                             y,
-                            RIGHT - LEFT - 286,
-                            13,
+                            RIGHT - x - 74,
+                            if gateway { 14 } else { 13 },
                             false,
-                            sub,
+                            if gateway && enabled { text } else { sub },
                             DT_RIGHT,
                         );
                         let x = RIGHT - 56;
@@ -990,6 +1050,9 @@ fn render_documentation() {
         ("updates", updates::TAB, true, false),
         ("diagnostics", 3, true, false),
         ("failover", 4, true, false),
+        ("failover-light", 4, false, false),
+        ("prefs-light", 2, false, false),
+        ("failover-en", 4, false, true),
         ("english", 0, true, true),
         ("timeout-en", 3, false, true),
         ("timeout-zh", 3, true, false),

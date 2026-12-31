@@ -114,12 +114,17 @@ impl App {
         if c.auto_install && (id == 62 || (id == 63 && c.preview_updates)) {
             let text=c.text("每天从 GitHub 检查更新，核对 SHA-256 后自动安装并重启。程序未签名，将沿用当前权限。若开启预发布版，也会自动安装预发布版。是否继续？",
                 "Check GitHub daily, verify SHA-256, install and restart automatically with current privileges. Builds are unsigned. Previews will also install if enabled. Continue?");
-            if !confirm(h, text) {
+            if !c.confirm(
+                h,
+                c.text("开启自动安装？", "Enable automatic updates?"),
+                text,
+                c.text("确认开启", "Enable"),
+            ) {
                 return;
             }
         }
         if let Err(e) = c.save(&self.path) {
-            alert(h, &e.to_string());
+            self.c.alert(h, &e.to_string());
             return;
         }
         self.c = c;
@@ -152,7 +157,12 @@ impl App {
             if let Some(pkg) = &self.updates.available {
                 let msg=self.c.text("从 GitHub 下载并核对 SHA-256 后安装，随后重启本程序。程序未签名，将沿用当前权限。是否继续？",
                     "Download from GitHub, verify SHA-256, install and restart with current privileges? This build is unsigned.");
-                if confirm(h, &format!("Gateway Switch {}\n\n{msg}", pkg.tag)) {
+                if self.c.confirm(
+                    h,
+                    &format!("Gateway Switch {}", pkg.tag),
+                    msg,
+                    self.c.text("安装并重启", "Install & restart"),
+                ) {
                     self.begin_download(h, false);
                 }
                 return;
@@ -243,15 +253,6 @@ impl App {
         }
         self.record(msg);
     }
-}
-
-unsafe fn confirm(h: HWND, text: &str) -> bool {
-    MessageBoxW(
-        h,
-        wide(text).as_ptr(),
-        wide("Gateway Switch").as_ptr(),
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-    ) == IDYES
 }
 
 #[cfg(test)]

@@ -69,15 +69,16 @@ fn tray_and_settings() {
             || serde_json::from_slice::<serde_json::Value>(&fs::read(&settings).unwrap()).unwrap();
         // The queued second click must use the new tab, even before the next paint.
         click(65, 313);
-        click(731, 398);
+        click(610, 398);
         until(|| config()["dark"] == false);
         assert_eq!(config()["dns_follow_gateway"], true);
-        // Tab to the theme toggle, then activate it twice without losing focus.
-        for _ in 0..12 {
+        // Tab to the Light option, select Dark and return to Light by keyboard.
+        for _ in 0..13 {
             post(WM_KEYDOWN, 9, 0);
         }
         post(WM_KEYDOWN, 13, 0);
         until(|| config()["dark"] == true);
+        post(WM_KEYDOWN, 37, 0);
         post(WM_KEYDOWN, 32, 0);
         until(|| config()["dark"] == false);
         // Check the native popup itself, including cancellation and both choices.

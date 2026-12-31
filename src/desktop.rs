@@ -1,3 +1,4 @@
+mod dialogs;
 mod panel;
 mod profile;
 mod updates;
@@ -348,21 +349,20 @@ pub fn run() {
                 "自动回退未开启。是否移除管理员启动任务？",
                 "Failover is off. Remove the administrator sign-in task?",
             );
-            if MessageBoxW(
+            if c.confirm(
                 null_mut(),
-                wide(msg).as_ptr(),
-                wide("Gateway Switch").as_ptr(),
-                MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
-            ) == IDYES
-            {
+                c.text("移除管理员启动任务？", "Remove sign-in task?"),
+                msg,
+                c.text("移除", "Remove"),
+            ) {
                 if let Err(e) = startup::remove_admin() {
-                    alert(null_mut(), &e.to_string());
+                    c.alert(null_mut(), &e.to_string());
                 }
             }
             return;
         }
         if scheduled && IsUserAnAdmin() == 0 {
-            alert(
+            c.alert(
                 null_mut(),
                 c.text(
                     "管理员启动未生效，请检查自动回退和计划任务。",
@@ -432,7 +432,7 @@ pub fn run() {
             null(),
         );
         if h.is_null() {
-            alert(h, c.text("无法打开窗口", "Could not open window"));
+            c.alert(h, c.text("无法打开窗口", "Could not open window"));
             return;
         }
         theme(h, c.dark);

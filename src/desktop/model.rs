@@ -280,7 +280,7 @@ impl App {
                     self.refresh(h);
                     if result.is_err() && !automatic {
                         reveal(h);
-                        alert(h, msg)
+                        self.c.alert(h, msg)
                     }
                 }
             }
@@ -402,7 +402,7 @@ impl App {
                 );
                 row(31, tr("启动时隐藏窗口", "Start in tray"), String::new());
                 row(32, tr("关闭时退出应用", "Quit on close"), String::new());
-                row(33, tr("深色模式", "Dark mode"), String::new());
+                row(33, tr("主题", "Theme"), String::new());
                 row(34, "语言  /  Language", tr("简体中文", "English").into());
             }
             updates::TAB => {
@@ -425,15 +425,17 @@ impl App {
             watch::TAB => {
                 hint = self.watch_status().into();
                 let on = !c.watch_guid.is_empty();
+                // The selected adapter can differ from the one being monitored.
+                let protected = if on {
+                    c.profile(&c.watch_guid)
+                } else {
+                    profile
+                };
+                let missing = tr("请先设置地址", "Set up addresses first");
                 row(
                     50,
-                    tr("故障自动回退", "Automatic failover"),
-                    if on {
-                        tr("连续 3 次失败后回退", "3 failures to switch")
-                    } else {
-                        tr("开启时需管理员权限", "Requires administrator")
-                    }
-                    .into(),
+                    tr("故障时回退到主路由", "Fail over to main router"),
+                    protected.map_or_else(|| missing.into(), |p| p.main.to_string()),
                 );
                 row(
                     51,
@@ -458,26 +460,26 @@ impl App {
                 );
                 row(
                     52,
-                    tr("恢复后自动切回", "Automatic failback"),
-                    if on {
-                        tr("连续 3 轮通过后切回", "3 healthy checks to return")
-                    } else {
-                        tr("请先开启自动回退", "Enable failover first")
-                    }
-                    .into(),
+                    tr("恢复后切回旁路网关", "Return to alternate"),
+                    protected.map_or_else(|| missing.into(), |p| p.alternate.to_string()),
                 );
                 row(
                     0,
-                    tr("回退网关和 DNS", "Backup gateway & DNS"),
-                    (if on {
-                        c.profile(&c.watch_guid)
+                    tr("切回后的 DNS", "DNS after return"),
+                    if !on || !c.auto_return {
+                        tr("自动切回未开启", "Automatic return is off").into()
+                    } else if let Some(Plan::Static { gateway, dns, .. }) =
+                        Plan::new(Mode::Alternate, c.follow(&c.watch_guid), protected)
+                    {
+                        let label = if dns == gateway {
+                            tr("旁路网关", "Alternate")
+                        } else {
+                            tr("主路由", "Main router")
+                        };
+                        format!("{label}  ·  {dns}")
                     } else {
-                        profile
-                    })
-                    .map_or_else(
-                        || tr("请先设置地址", "Set up addresses first").into(),
-                        |p| format!("{}  ·  {}", p.main, tr("主路由", "Main router")),
-                    ),
+                        missing.into()
+                    },
                 );
             }
             _ => {
@@ -608,7 +610,6 @@ impl App {
                 (24, c.show_all),
                 (31, c.hidden),
                 (32, c.quit_on_close),
-                (33, c.dark),
                 (42, c.auto_refresh),
                 (50, !c.watch_guid.is_empty()),
                 (52, c.auto_return),
@@ -717,18 +718,17 @@ impl App {
                 "This replaces the current IPv4 settings and may interrupt connectivity. Continue?"
             )
         );
-        if MessageBoxW(
+        if !self.c.confirm(
             h,
-            wide(&msg).as_ptr(),
-            wide("Gateway Switch").as_ptr(),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) != IDYES
-        {
+            tr("应用网络配置？", "Apply network settings?"),
+            &msg,
+            tr("确认应用", "Apply"),
+        ) {
             return;
         }
         self.invalidate_read();
         if let Err(e) = self.manual_override(&a.guid) {
-            alert(
+            self.c.alert(
                 h,
                 &format!(
                     "{}\n{e}",
@@ -777,22 +777,29 @@ impl App {
         match id {
             52 => {
                 if next.watch_guid.is_empty() {
-                    alert(
+                    self.c.alert(
                         h,
                         tr("请先开启故障自动回退。", "Enable automatic failover first."),
                     );
                     return true;
                 }
                 if !next.auto_return {
-                    let msg=tr("只在本程序自动回退后生效。连续 3 轮经旁路网关联网成功后，按保存的 DNS 策略切回。手动切换会取消本次切回。\n\n检测时会为单个公网探测地址短暂添加系统路由。切换可能中断现有连接。是否开启？",
-                        "After automatic failover only, return after 3 successful checks through the alternate using your saved DNS policy. A manual switch cancels the pending return.\n\nChecks briefly add a system route for a single probe address. Switching may interrupt connections. Enable failback?");
-                    if MessageBoxW(
+                    let Some(msg) = next.failback_prompt() else {
+                        self.c.alert(
+                            h,
+                            tr(
+                                "请先为受保护的网卡设置地址。",
+                                "Set up addresses for the protected adapter first.",
+                            ),
+                        );
+                        return true;
+                    };
+                    if !next.confirm(
                         h,
-                        wide(msg).as_ptr(),
-                        wide("Gateway Switch").as_ptr(),
-                        MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
-                    ) != IDYES
-                    {
+                        tr("恢复后切回旁路网关？", "Return to the alternate gateway?"),
+                        &msg,
+                        tr("开启自动切回", "Enable failback"),
+                    ) {
                         return true;
                     }
                 }
@@ -845,10 +852,10 @@ impl App {
                 if mode == Login::Admin {
                     if !watching {
                         self.tab = watch::TAB;
-                        alert(
+                        self.c.alert(
                             h,
                             tr(
-                                "请先开启「故障自动回退」并授权，再回到偏好设置选择管理员启动。",
+                                "请先开启「故障时回退到主路由」并授权，再回到偏好设置选择管理员启动。",
                                 "Enable failover first, then choose Administrator in Preferences.",
                             ),
                         );
@@ -856,20 +863,19 @@ impl App {
                     }
                     let msg = tr("将当前版本复制到 Program Files，并为当前账户创建登录计划任务。每次登录都将以管理员身份启动整个程序，无需再次确认。不会保存密码。\n\n在这里选择「关闭」可删除任务。是否继续？",
                         "Copy this version to Program Files and register a sign-in task for this user? The app will run as administrator at each sign-in without another prompt. No password is saved. Choose Off to remove the task.");
-                    if MessageBoxW(
+                    if !self.c.confirm(
                         h,
-                        wide(msg).as_ptr(),
-                        wide("Gateway Switch").as_ptr(),
-                        MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
-                    ) != IDYES
-                    {
+                        tr("启用管理员启动？", "Start as administrator?"),
+                        msg,
+                        tr("启用", "Enable"),
+                    ) {
                         return true;
                     }
                 }
                 let result = startup::set(mode, watching);
                 self.login = startup::status(watching);
                 if let Err(e) = result {
-                    alert(
+                    self.c.alert(
                         h,
                         &format!(
                             "{}\n{e}",
@@ -880,7 +886,7 @@ impl App {
                         ),
                     );
                 } else if self.login != mode {
-                    alert(
+                    self.c.alert(
                         h,
                         tr(
                             "未能验证启动项，请检查任务计划程序。",
@@ -891,7 +897,7 @@ impl App {
             }
             31 => next.hidden = !next.hidden,
             32 => next.quit_on_close = !next.quit_on_close,
-            33 => next.dark = !next.dark,
+            33 | 35 => next.dark = id == 35,
             34 => {
                 let Some(selected) = Self::choose_option(
                     h,
@@ -924,26 +930,29 @@ impl App {
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    alert(h,&format!("{}   #{}\n{}\n{}\n\nIPv4    {ips}\nDHCP    {}\n{}    {}\nDNS    {}\n{}    {}",
+                    self.c.info(h,tr("网络详情","Network details"),&format!("{}   #{}\n{}\n{}\n\nIPv4    {ips}\nDHCP    {}\n{}    {}\nDNS    {}\n{}    {}",
                         a.name,a.index,a.desc,a.guid,if a.dhcp{tr("开启","On")}else{tr("关闭","Off")},
                         tr("网关","Gateway"),addr(&a.gateways),addr(&a.dns),
                         tr("系统出口地址","System source IP"),ip(self.snapshot.outgoing)));
                 } else {
-                    alert(h, tr("请先选择网卡", "Choose an adapter first"))
+                    self.c
+                        .alert(h, tr("请先选择网卡", "Choose an adapter first"))
                 }
             }
             44 => {
                 if self.log.is_empty() {
-                    alert(h, tr("本次运行暂无操作", "No activity this session"))
+                    self.c
+                        .alert(h, tr("本次运行暂无操作", "No activity this session"))
                 } else {
-                    alert(h, &self.log.join("\n"))
+                    self.c
+                        .info(h, tr("操作日志", "Activity"), &self.log.join("\n"))
                 }
             }
             _ => (),
         }
-        if matches!(id, 10 | 11 | 24 | 31..=34 | 42 | 51 | 52) {
+        if matches!(id, 10 | 11 | 24 | 31..=35 | 42 | 51 | 52) {
             if let Err(e) = next.save(&self.path) {
-                alert(
+                self.c.alert(
                     h,
                     &format!("{}\n{e}", tr("偏好未保存", "Could not save preferences")),
                 );
@@ -953,7 +962,7 @@ impl App {
             if matches!(id, 51 | 52) || (id == 11 && !self.c.watch_guid.is_empty()) {
                 self.schedule(h);
             }
-            if id == 33 {
+            if matches!(id, 33 | 35) {
                 theme(h, self.c.dark)
             }
             if id == 10 || id == 24 || (id == 42 && self.c.auto_refresh) {

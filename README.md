@@ -4,9 +4,9 @@
   <img src="./assets/readme/gateway.svg" width="100%" alt="Gateway Switch · Windows IPv4 网关切换与自动回退">
 </p>
 
-**Gateway Switch** 让你从 Windows 托盘切换主路由、旁路网关和 DHCP。若运行在 NAS 上的旁路网关掉线，程序可以自动切回主路由，同时恢复 DNS。开启「恢复后自动切回」后，旁路网关连续 3 轮通过联网检查，程序就会切回。
+**Gateway Switch** 让你从 Windows 托盘切换主路由、旁路网关和 DHCP。若运行在 NAS 上的旁路网关掉线，程序可以自动切回主路由，同时恢复 DNS。开启「恢复后切回旁路网关」后，旁路网关连续 3 轮通过联网检查，程序就会切回。
 
-**[下载 v4.2.0 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.0/GatewaySwitch-4.2.0-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.0)　·　[从源码构建](./docs/build.md)
+**[下载 v4.2.1 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.1/GatewaySwitch-4.2.1-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.1)　·　[从源码构建](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/switch.png" width="730" alt="切换网关页，当前使用旁路网关，DNS 固定为主路由，可切回主路由或恢复 DHCP">
@@ -30,6 +30,12 @@
 
 **避免地址冲突。** 请在路由器上预留地址，或选用 DHCP 地址池以外的空闲主机地址。前缀长度对应子网掩码，例如 `255.255.255.0` 对应 `24`。程序只能检查其他本机网卡是否占用了这个地址。静态切换会替换原有配置，恢复 DHCP 需要网络有 DHCP 服务，无法恢复早先的手动设置。
 
+## 浅色和深色主题
+
+v4.2.1 起，在「偏好设置 → 主题」选择 [浅色](./screenshots/prefs-light.png) 或 [深色](./screenshots/prefs.png)。程序会记住选择，地址设置和应用内确认框也会跟随主题。Windows 管理员授权窗口由系统控制。
+
+[浅色地址设置](./screenshots/addresses-light.png) · [深色地址设置](./screenshots/addresses-dark.png) · [浅色切回提示](./screenshots/failback-light.png) · [深色切回提示](./screenshots/failback-dark.png)
+
 ## 看网关与外网 Ping
 
 每页顶部都能看到当前网关和外网的 Ping。按 **F5** 或点击「刷新」可立即更新。「诊断」页汇总最近 16 次探测，分别显示平均延迟、最高延迟和无响应次数。延迟只统计收到回复的探测。切换网卡或网关后重新统计。设备禁用 ICMP 也会导致 Ping 无响应。
@@ -38,11 +44,11 @@
 
 ## 旁路网关掉线时
 
-在「自动回退」里开启保护并让程序留在托盘。默认每 **30 秒**检查一次，可选 10、15、30、60、120、180 或 300 秒。
+在「自动回退」里开启保护并让程序留在托盘。[两个开关旁的地址](./screenshots/failover-light.png)分别表示故障时要用的主路由和恢复后要用的旁路网关。「切回后的 DNS」单独显示域名解析地址。默认每 **30 秒**检查一次，可选 10、15、30、60、120、180 或 300 秒。
 
 - **限定网卡。** 只保护开启时选定的网卡，且仅在其单一静态地址、前缀和旁路网关与保存的方案一致时探测。手动切到主路由或 DHCP 后进入待命。
 - **先复测。** 首次异常后再快速检查两次。连续三次失败且主路由通过检查时，保留静态地址，将网关和 DNS 都改为主路由。检查间隔不含超时、复测和应用配置所需的时间。
-- **恢复后自动切回（默认关闭）。** 在故障发生前开启这一项。程序自动回退后，会按检查间隔验证旁路能否转发外网流量。连续 3 轮通过才切回，并应用这张网卡保存的 DNS 策略。默认间隔下，从首次通过到第三次通过通常还需约 60 秒。
+- **恢复后切回旁路网关（默认关闭）。** 在故障发生前开启这一项。程序自动回退后，会按检查间隔验证旁路能否转发外网流量。连续 3 轮通过才切回，并应用这张网卡保存的 DNS 策略。默认间隔下，从首次通过到第三次通过通常还需约 60 秒。
 - **手动优先。** 在程序里手动切换受保护的网卡或关闭自动切回，都会取消这次等待。开启自动切回不会接管之前手动选定的主路由。结果显示在托盘通知和「诊断 → 操作日志」。
 
 恢复检测临时为单个探测地址添加系统路由，可能影响同时发往该地址的其他流量。切换可能中断现有连接。退出或休眠期间不监测，重启后会重新核对上次自动回退的配置。[了解检测方式与限制](./docs/operations.md)

@@ -6,13 +6,17 @@
 
 **Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download v4.2.0 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.0/GatewaySwitch-4.2.0-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.0) · [Build from source](./docs/build.md)
+**[Download v4.2.1 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.1/GatewaySwitch-4.2.1-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.1) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
 </p>
 
 Screenshots use documentation addresses. The app ships without a LAN address or gateway preset.
+
+In v4.2.1 and later, select **Preferences → Theme → Light** or **Dark**. The address editor, confirmations and alerts follow your saved choice. Windows controls the appearance of UAC prompts.
+
+On the Failover page, the first switch shows the main router used during an outage. The second shows the alternate gateway used after recovery. **DNS after return** shows which DNS server the saved policy will use.
 
 ## Get started
 
@@ -40,7 +44,7 @@ The visible window refreshes every six seconds by default. Disable auto refresh 
 
 Enable Failover for the selected adapter and keep the app in the tray. The default interval is **30 seconds**. Choose 10, 15, 30, 60, 120, 180 or 300 seconds.
 
-Monitoring runs only when the protected adapter has exactly the saved static address, prefix and alternate gateway. The first failure triggers two quick retries. After three failed samples and a successful local check of the main router, the app keeps the static address and changes both gateway and DNS to the main router. Timeouts, retries and Windows changes take additional time. Switch back manually when ready, or enable **Automatic failback** before an outage (off by default).
+Monitoring runs only when the protected adapter has exactly the saved static address, prefix and alternate gateway. The first failure triggers two quick retries. After three failed samples and a successful local check of the main router, the app keeps the static address and changes both gateway and DNS to the main router. Timeouts, retries and Windows changes take additional time. Switch back manually when ready, or enable **Return to alternate** before an outage (off by default).
 
 After a verified automatic failover, the app checks internet access through the alternate at the selected interval. Three consecutive successes trigger a return using this adapter’s saved DNS policy. At the default interval, the third success is usually about a minute after the first. Manually switching that adapter or disabling failback cancels the pending return. Restarting the app rechecks the saved adapter and profile and restarts the count.
 
