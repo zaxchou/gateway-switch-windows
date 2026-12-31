@@ -6,7 +6,7 @@
 
 **Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download v4.1.3 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.1.3/GatewaySwitch-4.1.3-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.1.3) · [Build from source](./docs/build.md)
+**[Download v4.2.0 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.0/GatewaySwitch-4.2.0-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.0) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
@@ -52,7 +52,19 @@ A responsive router does not guarantee internet access. An upstream outage, VPN 
 
 Startup is off by default. Standard startup uses the current executable and prompts for elevation when monitoring is enabled. With an administrator account, enable Failover and choose **Preferences → Start at sign-in → Administrator** to use a protected copy in Program Files. A scheduled task launches the whole app with elevated privileges when that user signs in. No password is stored. Manual launches can still prompt for approval.
 
-After an upgrade, exit the old instance, run the new version and reselect Administrator to refresh the copy. Choose Off before removing the app to delete the task.
+For a manual upgrade, exit the old instance, run the new version and reselect Administrator to refresh the copy. Choose Off before removing the app to delete the task.
+
+## Updates (v4.2.0 and later)
+
+If you use v4.1.3 or earlier, upgrade manually once. Open **Updates → Check now**. If a newer release is available, choose **Install & restart** and confirm. Only Gateway Switch restarts.
+
+- **Check daily** is off by default. Enable it to check about 75 seconds after launch and every 24 hours thereafter. A tray notification announces new releases.
+- **Install automatically** is off by default. Enabling it also enables daily checks. Gateway changes, active probes and pending failback defer installation. Turning daily checks off also disables automatic installation.
+- **Include previews** is on by default for both manual and automatic checks. Turn it off for stable releases only.
+
+Update requests go to GitHub over HTTPS and contain no adapter settings. The app checks the ZIP against the SHA-256 reported by GitHub and verifies the executable architecture and version. Builds are unsigned and retain current privileges. Enable automatic installation only if you trust this repository.
+
+Only the running copy is replaced. When the app runs from Program Files, your portable copy stays unchanged. The old executable stays beside the new one as a versioned `.bak` file. If startup fails before the new process acknowledges the handoff, the app attempts to restore the backup. To restore manually, exit, move the new executable aside and rename the backup to the original filename.
 
 ## Privacy and license
 

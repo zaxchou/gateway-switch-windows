@@ -22,4 +22,12 @@ The release executable is `target\release\gateway-switch.exe`. For GNU builds, i
 - For failback, start with the alternate active and both switches enabled. Stop forwarding while keeping the NAS responsive on the LAN. Verify the app stays on the main router until forwarding works for three consecutive polls. Check DNS in both modes and confirm the temporary probe routes disappear. Repeat with a manual switch, failed probe, resume and relaunch while on the main router. Verify that failback never overrides a manual choice.
 - Test administrator sign-in on Windows, including after sleep and on battery. Confirm that the task runs once at sign-in, that switching to Off removes it, and that cancelling authorization leaves monitoring inactive.
 
+## Update package checks
+
+Use a numeric tag such as `v4.2.0`. Keep the Cargo version, the version resource in `icon.rc` and the tag in sync. Attach a single `GatewaySwitch-4.2.0-windows-x64.zip` for that version with `gateway-switch.exe` at the root. Use Store or Deflate. Both the ZIP and the executable must fit within 8 MiB each. GitHub must report a SHA-256 digest for the uploaded asset. Preserve the `--updated` startup handshake across releases.
+
+For the optional offline regression test, set `GWS_FIXTURES` to a writable test directory containing `feed.json` (a GitHub release list with v4.1.3 as its newest entry), `public.zip` (the matching GitHub asset) and its extracted `gateway-switch.exe`. Run `cargo test --locked published_package -- --ignored`. The test checks tampering, version mismatch, backup collisions, rollback and replacement on temporary files.
+
+Before release, verify the upgrade from an earlier updater-enabled build on Windows with normal and administrator startup. Check visible and tray-only restarts, an unwritable folder and a network outage. Confirm that changing update preferences during a download prevents installation.
+
 Back to [简体中文](../README.md) · [English](../README.en.md)

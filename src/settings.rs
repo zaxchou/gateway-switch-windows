@@ -18,6 +18,9 @@ pub struct Settings {
     pub profiles: BTreeMap<String, Profile>,
     pub show_all: bool,
     pub auto_refresh: bool,
+    pub check_updates: bool,
+    pub auto_install: bool,
+    pub preview_updates: bool,
     // Empty until the user opts in. This is independent of automatic selection.
     pub watch_guid: String,
     pub watch_name: String,
@@ -42,6 +45,9 @@ impl Default for Settings {
             profiles: BTreeMap::new(),
             show_all: false,
             auto_refresh: true,
+            check_updates: false,
+            auto_install: false,
+            preview_updates: true,
             watch_guid: String::new(),
             watch_name: String::new(),
             watch_seconds: crate::failover::DEFAULT_INTERVAL,
@@ -83,6 +89,7 @@ impl Settings {
         match fs::read(path) {
             Ok(bytes) => {
                 let mut c: Self = serde_json::from_slice(&bytes)?;
+                c.auto_install &= c.check_updates;
                 c.watch_seconds = crate::failover::interval(c.watch_seconds);
                 if c.profile(&c.watch_guid).is_none() {
                     c.watch_guid.clear();
@@ -146,6 +153,10 @@ mod tests {
         let mut c = Settings::load(&p, true).unwrap();
         assert!(c.follow("a") && c.auto_refresh);
         assert!(c.watch_guid.is_empty());
+        assert!(!c.check_updates && !c.auto_install && c.preview_updates);
+        c.check_updates = true;
+        c.auto_install = true;
+        c.preview_updates = false;
         assert_eq!(c.watch_seconds, 30);
         assert!(!c.auto_return && c.pending_return.is_none());
         c.watch_guid = "lan".into();
@@ -163,6 +174,7 @@ mod tests {
         c.save(&p).unwrap();
         let c = Settings::load(&p, false).unwrap();
         assert!(!c.follow("a") && c.follow("b"));
+        assert!(c.check_updates && c.auto_install && !c.preview_updates);
         assert_eq!((c.watch_guid.as_str(), c.watch_seconds), ("lan", 60));
         assert_eq!(c.extra["legacy"], 7);
         let mut c = c;

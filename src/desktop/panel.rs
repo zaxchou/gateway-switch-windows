@@ -5,7 +5,7 @@ pub const WIDTH: i32 = 792;
 pub const HEIGHT: i32 = 504;
 pub const ACT: u32 = WM_APP + 7;
 const REFRESH: (i32, i32, i32, i32) = (678, 22, 90, 32);
-const NAV: [usize; 6] = [1, 2, 7, 4, 8, 3];
+const NAV: [usize; 7] = [1, 2, 7, 4, 8, 3, 9];
 const QUIT_Y: i32 = 472;
 const LEFT: i32 = 208;
 const RIGHT: i32 = WIDTH - 24;
@@ -14,11 +14,11 @@ const ROW_TOP: i32 = 206;
 const GROUP_GAP: i32 = 10;
 const STATS_Y: i32 = 380;
 fn nav_y(i: usize) -> i32 {
-    86 + i as i32 * 43 + if i >= 4 { 12 } else { 0 }
+    84 + i as i32 * 41 + if i >= 4 { 12 } else { 0 }
 }
 fn split_at(tab: usize) -> usize {
     match tab {
-        0 | 3 => 2,
+        0 | 3 | updates::TAB => 2,
         1 => 4,
         _ => 3,
     }
@@ -390,6 +390,11 @@ impl Canvas {
                 line!([(-9, -8), (-9, 8), (10, 8)]);
                 line!([(-5, 2), (-1, -3), (3, 0), (9, -7)]);
             }
+            9 => {
+                line!([(0, -9), (0, 3)]);
+                line!([(-5, -2), (0, 3), (5, -2)]);
+                line!([(-8, 4), (-8, 8), (8, 8), (8, 4)]);
+            }
             8 => {
                 line!([(-10, -8), (10, -8), (10, 8), (-10, 8), (-10, -8)]);
                 line!([(-4, 0), (4, 0)]);
@@ -461,8 +466,9 @@ impl Canvas {
             tr("诊断", "Diagnostics"),
             tr("自动回退", "Failover"),
             tr("地址设置", "Addresses"),
+            tr("软件更新", "Updates"),
         ];
-        if bounds.left < 184 && bounds.top < 349 {
+        if bounds.left < 184 && bounds.top < 365 {
             self.rect(18, 24, 28, 28, 7, 0x008e86);
             self.line(&[(24, 34), (39, 34), (35, 30)], 2, 0xffffff);
             self.line(&[(39, 42), (24, 42), (28, 46)], 2, 0xffffff);
@@ -721,7 +727,7 @@ impl Canvas {
                         if v.tab == 3 { text } else { sub },
                         DT_RIGHT,
                     ),
-                    11 | 24 | 31..=33 | 42 | 50 | 52 => {
+                    11 | 24 | 31..=33 | 42 | 50 | 52 | 61..=63 => {
                         self.text(
                             value,
                             LEFT + 212,
@@ -793,7 +799,7 @@ impl Canvas {
                             );
                         }
                     }
-                    43 | 44 => {
+                    43 | 44 | 60 => {
                         action(id, 610, y, 142);
                         self.text(value, 610, y, 142, 14, false, color, DT_CENTER);
                     }
@@ -981,6 +987,7 @@ fn render_documentation() {
         ("light", 0, false, false),
         ("network", 1, true, false),
         ("prefs", 2, true, false),
+        ("updates", updates::TAB, true, false),
         ("diagnostics", 3, true, false),
         ("failover", 4, true, false),
         ("english", 0, true, true),

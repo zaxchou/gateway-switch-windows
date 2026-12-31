@@ -111,7 +111,7 @@ fn program_files() -> Result<PathBuf> {
     }
 }
 
-fn plain(path: &Path, directory: bool) -> io::Result<()> {
+pub(crate) fn plain(path: &Path, directory: bool) -> io::Result<()> {
     let m = path.symlink_metadata()?;
     const REPARSE_POINT: u32 = 0x400;
     if m.file_attributes() & REPARSE_POINT != 0 || m.is_dir() != directory {

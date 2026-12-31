@@ -126,6 +126,10 @@ impl App {
         self.pending() && !self.watch.retry_return.is_some_and(|t| Instant::now() < t)
     }
 
+    pub(super) fn protecting_gateway(&self) -> bool {
+        self.watch.checking || self.watch.automatic.is_some() || self.pending()
+    }
+
     fn pending(&self) -> bool {
         self.c.auto_return
             && self.c.pending_return.as_ref().is_some_and(|r| {

@@ -1,5 +1,6 @@
 mod panel;
 mod profile;
+mod updates;
 mod watch;
 use crate::{
     apply::{self, Failure},
@@ -44,7 +45,7 @@ const CLOSE: u32 = WM_APP + 6;
 // Keep mouse, keyboard and tray controls consistent with the dispatch guard.
 fn action_enabled(id: usize, busy: bool, available: bool) -> bool {
     match id {
-        5 | 6 | 8 | 10 | 24 | 30 | 50..=52 => !busy,
+        5 | 6 | 8 | 10 | 24 | 30 | 50..=52 | 60..=63 => !busy,
         11..=14 => !busy && available,
         _ => true,
     }
@@ -60,6 +61,7 @@ unsafe fn alert(h: HWND, msg: &str) {
 const HISTORY_LEN: usize = 16;
 type PingHistory = [[Probe; 2]; HISTORY_LEN];
 enum Event {
+    Update(u64, bool, updates::ResultEvent),
     Checked(u64, Instant, failover::Check, Option<Adapter>),
     Read(u64, std::io::Result<Snapshot>, String),
     Applied(Result<(), Failure>),
@@ -67,6 +69,7 @@ enum Event {
 struct App {
     c: Settings,
     watch: watch::Watch,
+    updates: updates::Updates,
     path: PathBuf,
     tab: usize,
     login: Login,
@@ -450,11 +453,16 @@ pub fn run() {
         };
         let mut app = App::new(c, path);
         app.schedule(h);
+        app.schedule_updates(h, 75_000);
         if resumed && !minimized {
             app.tab = watch::TAB
         }
         app.refresh(h);
-        if (resumed || !app.c.hidden) && !minimized {
+        if (resumed
+            || !app.c.hidden
+            || std::env::args_os().nth(1).is_some_and(|a| a == "--updated"))
+            && !minimized
+        {
             app.measure();
             app.update();
             reveal(h)
@@ -545,6 +553,7 @@ pub fn run() {
                         v.hover = 0;
                     });
                 }
+                WM_TIMER if msg.wParam == updates::TIMER => app.check_update(h, true),
                 WM_TIMER if msg.wParam == watch::TIMER => app.check_gateway(h),
                 WM_TIMER if msg.wParam == UI_TIMER => {
                     if foreground(h) {
@@ -566,9 +575,12 @@ pub fn run() {
             // A modal dialog or popup can consume READY in its nested message loop.
             // Also drain the channel when returning from an action or timer.
             let received = app.receive(h);
+            if app.updates.restarting {
+                break;
+            }
             let full = received
                 || !matches!(msg.message, WM_TIMER | READY)
-                || (msg.wParam == watch::TIMER && msg.message == WM_TIMER);
+                || (matches!(msg.wParam, watch::TIMER | updates::TIMER) && msg.message == WM_TIMER);
             // A transient "checking" label is useful in the window. Publish only
             // the completed status to the shell, avoiding two writes per poll.
             tray_dirty =
@@ -615,7 +627,7 @@ fn diagnose() {
             let mut app = App::new(c, path);
             for dark in [false, true] {
                 app.c.dark = dark;
-                for tab in 0..5 {
+                for tab in [0, 1, 2, 3, 4, updates::TAB] {
                     app.tab = tab;
                     app.update();
                     if !unsafe { panel::smoke() } {
@@ -623,7 +635,7 @@ fn diagnose() {
                     }
                 }
             }
-            Ok("5 tabs x 2 themes\nsmoke: DONE".to_owned())
+            Ok("6 tabs x 2 themes\nsmoke: DONE".to_owned())
         } else {
             let state = win::read(&c.adapter, c.show_all)?;
             // A report may be attached to a public issue. Do not dump paths,

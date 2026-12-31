@@ -101,6 +101,7 @@ impl App {
             path,
             tab: 0,
             watch: watch::Watch::default(),
+            updates: updates::Updates::default(),
             sample: (Instant::now(), 0),
             stats: String::new(),
             snapshot: Snapshot::default(),
@@ -206,6 +207,13 @@ impl App {
         let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Update(id, scheduled, event) => {
+                    changed = true;
+                    self.update_received(h, id, scheduled, event);
+                    if self.updates.restarting {
+                        break;
+                    }
+                }
                 Event::Read(id, result, time) => {
                     if id != self.generation {
                         continue;
@@ -397,6 +405,23 @@ impl App {
                 row(33, tr("深色模式", "Dark mode"), String::new());
                 row(34, "语言  /  Language", tr("简体中文", "English").into());
             }
+            updates::TAB => {
+                let (status, label, action) = self.updates.rows(c);
+                hint = status;
+                row(
+                    0,
+                    tr("当前版本", "Current version"),
+                    crate::update::CURRENT.into(),
+                );
+                row(60, &label, action);
+                row(61, tr("每日检查更新", "Check daily"), String::new());
+                row(
+                    62,
+                    tr("自动安装并重启", "Install automatically"),
+                    String::new(),
+                );
+                row(63, tr("包含预发布版", "Include previews"), String::new());
+            }
             watch::TAB => {
                 hint = self.watch_status().into();
                 let on = !c.watch_guid.is_empty();
@@ -587,6 +612,9 @@ impl App {
                 (42, c.auto_refresh),
                 (50, !c.watch_guid.is_empty()),
                 (52, c.auto_return),
+                (61, c.check_updates),
+                (62, c.auto_install),
+                (63, c.preview_updates),
             ]
             .into_iter()
             .filter_map(|(id, on)| on.then_some(id))
@@ -730,6 +758,9 @@ impl App {
             }
             7 => self.tab = watch::TAB,
             8 => self.edit_profile(h),
+            9 => self.tab = updates::TAB,
+            60 => self.check_update(h, false),
+            61..=63 => self.update_preferences(h, id),
             50 => return self.toggle_watch(h),
             5 => self.refresh(h),
             6 => return false,

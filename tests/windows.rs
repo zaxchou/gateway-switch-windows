@@ -73,7 +73,7 @@ fn tray_and_settings() {
         until(|| config()["dark"] == false);
         assert_eq!(config()["dns_follow_gateway"], true);
         // Tab to the theme toggle, then activate it twice without losing focus.
-        for _ in 0..11 {
+        for _ in 0..12 {
             post(WM_KEYDOWN, 9, 0);
         }
         post(WM_KEYDOWN, 13, 0);
@@ -195,6 +195,14 @@ fn tray_and_settings() {
         );
         until(|| second.0.try_wait().unwrap().is_some());
         until(|| IsWindowVisible(h) != 0);
+        click(65, 342);
+        click(730, 346);
+        until(|| config()["check_updates"] == true);
+        assert_eq!(config()["auto_install"], false);
+        click(730, 450);
+        until(|| config()["preview_updates"] == false);
+        click(730, 346);
+        until(|| config()["check_updates"] == false);
         post(WM_APP + 7, 6, 0);
         until(|| app.0.try_wait().unwrap().is_some());
         assert!(app.0.wait().unwrap().success());
