@@ -367,67 +367,6 @@ impl Canvas {
         SelectObject(self.dc, old);
         DeleteObject(p);
     }
-    unsafe fn icon(&self, id: usize, x: i32, y: i32, color: u32) {
-        macro_rules! line {
-            ($points:expr) => {
-                self.line(&$points.map(|(dx, dy)| (x + dx, y + dy)), 2, color)
-            };
-        }
-        match id {
-            1 => {
-                line!([(-9, -4), (8, -4), (4, -8)]);
-                line!([(9, 4), (-8, 4), (-4, 8)]);
-            }
-            2 => {
-                line!([(0, -5), (0, 2), (-7, 2), (-7, 5)]);
-                line!([(0, 2), (7, 2), (7, 5)]);
-                for (a, b) in [(0, -6), (-7, 6), (7, 6)] {
-                    self.rect(x + a - 3, y + b - 3, 6, 6, 2, color);
-                }
-            }
-            3 => {
-                for (k, dx) in [-4, 4, -3].iter().enumerate() {
-                    let y = y - 7 + k as i32 * 7;
-                    self.rect(x - 9, y - 1, 18, 2, 1, color);
-                    self.rect(x + dx - 3, y - 3, 6, 6, 3, color);
-                }
-            }
-            4 => {
-                line!([(-9, -8), (-9, 8), (10, 8)]);
-                line!([(-5, 2), (-1, -3), (3, 0), (9, -7)]);
-            }
-            9 => {
-                line!([(0, -9), (0, 3)]);
-                line!([(-5, -2), (0, 3), (5, -2)]);
-                line!([(-8, 4), (-8, 8), (8, 8), (8, 4)]);
-            }
-            8 => {
-                line!([(-10, -8), (10, -8), (10, 8), (-10, 8), (-10, -8)]);
-                line!([(-4, 0), (4, 0)]);
-                line!([(0, -4), (0, 4)]);
-            }
-            7 => {
-                line!([
-                    (0, -10),
-                    (9, -6),
-                    (8, 2),
-                    (5, 7),
-                    (0, 10),
-                    (-5, 7),
-                    (-8, 2),
-                    (-9, -6),
-                    (0, -10),
-                ]);
-                line!([(-4, 0), (-1, 3), (4, -3)]);
-            }
-            6 => {
-                line!([(0, -8), (-8, -8), (-8, 8), (0, 8)]);
-                line!([(-2, 0), (10, 0)]);
-                line!([(5, -5), (10, 0), (5, 5)]);
-            }
-            _ => (),
-        }
-    }
     unsafe fn draw(&self, v: &View, bounds: RECT) {
         let tr = |zh, en| if v.english { en } else { zh };
         let hot = |id| v.hover == id || v.pressed == id;
@@ -457,6 +396,7 @@ impl Canvas {
             if !down {
                 self.rect(x + 4, y - 15, w - 8, 1, 0, ink(0x515151, 0xffffff))
             }
+            fill
         };
         let card = |y, h| {
             self.rect(LEFT, y, RIGHT - LEFT, h, 8, border);
@@ -475,33 +415,30 @@ impl Canvas {
             tr("软件更新", "Updates"),
         ];
         if bounds.left < 184 && bounds.top < 365 {
-            self.rect(18, 24, 28, 28, 7, 0x008e86);
-            self.line(&[(24, 34), (39, 34), (35, 30)], 2, 0xffffff);
-            self.line(&[(39, 42), (24, 42), (28, 46)], 2, 0xffffff);
+            if bounds.top < 54 && bounds.left < 48 && bounds.bottom > 22 {
+                icons::brand(self.dc);
+            }
             self.text("Gateway Switch", 54, 38, 126, 15, true, text, 0);
             for (i, id) in NAV.into_iter().enumerate() {
                 let y = nav_y(i);
                 let tab = if id >= 7 { id - 3 } else { id - 1 };
                 let selected = v.tab == tab;
+                let tile = if selected {
+                    ink(0x343434, 0xdedede)
+                } else if hot(id) {
+                    ink(0x292929, 0xe5e5e5)
+                } else {
+                    rail
+                };
                 if selected || hot(id) {
-                    self.rect(
-                        8,
-                        y - 19,
-                        168,
-                        38,
-                        5,
-                        if selected {
-                            ink(0x343434, 0xdedede)
-                        } else {
-                            ink(0x292929, 0xe5e5e5)
-                        },
-                    );
+                    self.rect(8, y - 19, 168, 38, 5, tile);
                 }
                 if selected {
                     self.rect(8, y - 9, 3, 18, 2, accent);
                 }
                 let color = if enabled(v, id) { text } else { dim };
-                self.icon(
+                icons::glyph(
+                    self.dc,
                     id,
                     30,
                     y,
@@ -512,6 +449,7 @@ impl Canvas {
                     } else {
                         sub
                     },
+                    tile,
                 );
                 self.text(tab_names[tab], 53, y, 118, 14, selected, color, 0);
             }
@@ -543,11 +481,16 @@ impl Canvas {
                 self.text(value, 82, y, 81, 12, false, sub, DT_RIGHT);
             }
             self.line(&[(19, 448), (164, 448)], 1, rule);
-            if !v.busy && hot(6) {
-                self.rect(8, QUIT_Y - 18, 168, 36, 5, ink(0x333333, 0xdedede))
+            let tile = if !v.busy && hot(6) {
+                ink(0x333333, 0xdedede)
+            } else {
+                rail
+            };
+            if tile != rail {
+                self.rect(8, QUIT_Y - 18, 168, 36, 5, tile);
             }
             let color = if v.busy { dim } else { text };
-            self.icon(6, 30, QUIT_Y, if v.busy { dim } else { sub });
+            icons::glyph(self.dc, 6, 30, QUIT_Y, if v.busy { dim } else { sub }, tile);
             self.text(
                 tr("退出应用", "Quit app"),
                 53,
@@ -593,47 +536,20 @@ impl Canvas {
                 status(&v.title, cy - 9, 13);
                 status(&v.updated, cy + 10, 12);
             }
-            action(5, x, cy, w);
-            let cx = x + 18;
-            let ring = [
-                (6, 2),
-                (5, 3),
-                (4, 4),
-                (3, 5),
-                (2, 6),
-                (1, 6),
-                (-1, 6),
-                (-2, 6),
-                (-3, 5),
-                (-4, 4),
-                (-5, 3),
-                (-6, 2),
-                (-6, 0),
-                (-6, -1),
-                (-5, -3),
-                (-5, -4),
-                (-4, -5),
-                (-2, -5),
-                (-1, -6),
-                (0, -6),
-                (2, -6),
-                (3, -5),
-                (4, -4),
-                (5, -3),
-            ]
-            .map(|(x, y)| (cx + x, cy + y));
+            let fill = action(5, x, cy, w);
             let refresh_ink = if v.busy { dim } else { text };
-            self.line(&ring, 2, refresh_ink);
-            self.line(
-                &[(cx, cy - 4), (cx + 5, cy - 4), (cx + 5, cy - 9)],
-                2,
-                refresh_ink,
-            );
+            let label = if v.english {
+                50
+            } else {
+                v.refresh.chars().count() as i32 * 13 + 2
+            };
+            let start = x + (w - label - 24) / 2;
+            icons::glyph(self.dc, 5, start + 10, cy, refresh_ink, fill);
             self.text(
                 &v.refresh,
-                x + 27,
+                start + 24,
                 cy,
-                w - 31,
+                label,
                 13,
                 false,
                 refresh_ink,
@@ -1040,7 +956,12 @@ fn render_documentation() {
         *sample = [Probe::Reply(local), Probe::Reply(external)]
     }
     app.watch.last = Some(failover::Check::Healthy);
-    let (w, h) = (WIDTH * 2, HEIGHT * 2);
+    let scale = std::env::var("GWS_DOC_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(200);
+    assert!(matches!(scale, 100 | 125 | 150 | 175 | 200 | 250 | 300));
+    let (w, h) = (WIDTH * scale / 100, HEIGHT * scale / 100);
     std::fs::create_dir_all("target").unwrap();
     for (name, tab, dark, english) in [
         ("switch", 0, true, false),

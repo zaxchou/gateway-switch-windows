@@ -1,4 +1,5 @@
 mod dialogs;
+mod icons;
 mod panel;
 mod profile;
 mod updates;
@@ -17,6 +18,7 @@ use std::{
     time::Duration,
 };
 const UI_TIMER: usize = 1;
+const ICON_DPI: u32 = WM_APP + 10;
 const UI_RESTORED: u32 = WM_APP + 9;
 const READY: u32 = WM_APP + 8;
 mod model;
@@ -225,6 +227,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             1
         }
         WM_DPICHANGED => {
+            PostMessageW(h, ICON_DPI, 0, 0);
             let r = &*(l as *const RECT);
             SetWindowPos(
                 h,
@@ -442,13 +445,14 @@ pub fn run() {
             RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             Ordering::Relaxed,
         );
+        let mut small = icons::window_icon(h, GetDpiForWindow(h));
         let mut tray = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: h,
             uID: 1,
             uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
             uCallbackMessage: TRAY,
-            hIcon: icon,
+            hIcon: if small.0.is_null() { icon } else { small.0 },
             ..zeroed()
         };
         let mut app = App::new(c, path);
@@ -515,6 +519,13 @@ pub fn run() {
                     app.refresh(h);
                     app.update();
                     reveal(h);
+                }
+                ICON_DPI => {
+                    small = icons::window_icon(h, GetDpiForWindow(h));
+                    tray.hIcon = if small.0.is_null() { icon } else { small.0 };
+                    if attached {
+                        Shell_NotifyIconW(NIM_MODIFY, &tray);
+                    }
                 }
                 UI_RESTORED => {}
                 MENU => tray_menu(h, &app),

@@ -6,7 +6,7 @@
 
 **Gateway Switch** 让你从 Windows 托盘切换主路由、旁路网关和 DHCP。若运行在 NAS 上的旁路网关掉线，程序可以自动切回主路由，同时恢复 DNS。开启「恢复后切回旁路网关」后，旁路网关连续 3 轮通过联网检查，程序就会切回。
 
-**[下载 v4.2.1 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.1/GatewaySwitch-4.2.1-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.1)　·　[从源码构建](./docs/build.md)
+**[下载 v4.2.2 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.2/GatewaySwitch-4.2.2-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.2)　·　[从源码构建](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/switch.png" width="730" alt="切换网关页，当前使用旁路网关，DNS 固定为主路由，可切回主路由或恢复 DHCP">

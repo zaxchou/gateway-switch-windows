@@ -6,7 +6,7 @@
 
 **Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download v4.2.1 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.1/GatewaySwitch-4.2.1-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.1) · [Build from source](./docs/build.md)
+**[Download v4.2.2 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.2/GatewaySwitch-4.2.2-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.2) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
