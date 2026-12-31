@@ -1,5 +1,4 @@
-// Only the exact static alternate profile on the explicitly protected adapter
-// can be changed without an interactive confirmation.
+// Automatic writes are limited to the protected static profile.
 use crate::state::*;
 use std::net::Ipv4Addr;
 
@@ -14,6 +13,17 @@ pub fn interval(seconds: u32) -> u32 {
 }
 
 pub fn eligible(a: &Adapter, guid: &str, profile: Profile) -> bool {
+    bound(a, guid, profile) && a.gateways == [profile.alternate]
+}
+
+pub fn on_main(a: &Adapter, guid: &str, profile: Profile) -> bool {
+    bound(a, guid, profile)
+        && a.gateways == [profile.main]
+        && a.dns == [profile.main]
+        && a.automatic_dns == Some(false)
+}
+
+fn bound(a: &Adapter, guid: &str, profile: Profile) -> bool {
     profile.valid()
         && !guid.is_empty()
         && a.guid == guid
@@ -21,7 +31,6 @@ pub fn eligible(a: &Adapter, guid: &str, profile: Profile) -> bool {
         && a.up
         && !a.dhcp
         && a.addresses == [(profile.address, profile.prefix)]
-        && a.gateways == [profile.alternate]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +47,32 @@ pub enum Check {
     Uncertain,
     MainDown,
     Fallback(Fault),
+    Recovery(bool),
+}
+
+pub const REQUIRED: u8 = 3;
+
+// A reply from the LAN address alone says nothing about upstream forwarding.
+// The caller supplies a probe pinned to the alternate next hop.
+pub fn recovery(
+    a: &Adapter,
+    guid: &str,
+    profile: Profile,
+    follow: bool,
+    p: &impl Probes,
+    via_alternate: impl FnOnce() -> Option<bool>,
+) -> Check {
+    if !on_main(a, guid, profile) {
+        return Check::Standby;
+    }
+    let result = via_alternate().and_then(|ok| {
+        if ok && follow {
+            p.dns(profile.alternate)
+        } else {
+            Some(ok)
+        }
+    });
+    result.map_or(Check::Uncertain, Check::Recovery)
 }
 
 pub trait Probes {
@@ -173,14 +208,54 @@ mod windows {
         }
     }
 
-    pub fn poll(guid: &str, profile: Profile) -> (Check, Option<Adapter>) {
+    pub fn poll(
+        guid: &str,
+        profile: Profile,
+        returning: bool,
+        follow: bool,
+    ) -> (Check, Option<Adapter>) {
+        let net = Network(profile.address);
+        if !returning {
+            return match win::watched_adapter(guid) {
+                Ok(Some(a)) => (check(&a, guid, profile, &net), Some(a)),
+                Ok(None) => (Check::Standby, None),
+                Err(_) => (Check::Uncertain, None),
+            };
+        }
+        // A recovery probe must still protect resolvers on every interface.
         let Ok(list) = win::adapters() else {
             return (Check::Uncertain, None);
         };
-        let Some(a) = list.into_iter().find(|a| a.guid == guid) else {
+        let Some(a) = list.iter().find(|a| a.guid == guid) else {
             return (Check::Standby, None);
         };
-        (check(&a, guid, profile, &Network(profile.address)), Some(a))
+        let result = if on_main(a, guid, profile) {
+            recovery(a, guid, profile, follow, &net, || {
+                // Don't divert a configured resolver or any on-link address.
+                let dns = Ipv4Addr::new(119, 29, 29, 29);
+                let mut failed = None;
+                for target in [PING_TARGET, dns] {
+                    if list.iter().any(|adapter| adapter.dns.contains(&target)) {
+                        continue;
+                    }
+                    match win::via_alternate(a.index, profile, target, || {
+                        if target == PING_TARGET {
+                            net.ping(target)
+                        } else {
+                            net.dns(target)
+                        }
+                    }) {
+                        Some(true) => return Some(true),
+                        Some(false) => failed = Some(false),
+                        None => (),
+                    }
+                }
+                failed
+            })
+        } else {
+            check(a, guid, profile, &net)
+        };
+        (result, Some(a.clone()))
     }
 }
 #[cfg(windows)]
@@ -348,6 +423,45 @@ mod tests {
             check(&a, "wired", profile, &Down(profile)),
             Check::Fallback(Fault::Gateway)
         );
+    }
+
+    #[test]
+    fn recovery_requires_the_verified_backup_and_an_independent_path() {
+        let mut a = Adapter {
+            gateways: vec![GW_MAIN],
+            automatic_dns: Some(false),
+            ..lan()
+        };
+        let p = Fake {
+            gateway: true,
+            main: true,
+            secondary: true,
+            ..Default::default()
+        };
+        let probe = |a: &Adapter, follow, via| recovery(a, "wired", EXAMPLE, follow, &p, || via);
+        assert_eq!(probe(&a, false, None), Check::Uncertain);
+        assert_eq!(probe(&a, false, Some(false)), Check::Recovery(false));
+        assert_eq!(probe(&a, false, Some(true)), Check::Recovery(true));
+        assert_eq!(probe(&a, true, Some(true)), Check::Recovery(false));
+        let good = Fake {
+            dns: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            recovery(&a, "wired", EXAMPLE, true, &good, || Some(true)),
+            Check::Recovery(true)
+        );
+        a.dns.push(GW_ALT);
+        assert_eq!(
+            recovery(&a, "wired", EXAMPLE, false, &good, || panic!()),
+            Check::Standby
+        );
+        assert_eq!(
+            recovery(&lan(), "wired", EXAMPLE, false, &good, || panic!()),
+            Check::Standby
+        );
+        assert_eq!(check(&lan(), "wired", EXAMPLE, &p), Check::Healthy);
+        assert_eq!(REQUIRED, 3);
     }
 
     #[test]

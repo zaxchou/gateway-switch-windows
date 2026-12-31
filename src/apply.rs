@@ -13,6 +13,10 @@ pub enum Failure {
     Denied,
     #[cfg(windows)]
     Launch,
+    #[cfg(windows)]
+    RolledBack,
+    #[cfg(windows)]
+    ChangedAfterAddress,
 }
 
 fn preflight(list: &[Adapter], guid: &str, index: u32, plan: Plan) -> Result<(), Failure> {
@@ -156,7 +160,7 @@ mod windows {
 
     // netsh can return before Windows has published the new route or finished
     // checking the address. Wait briefly before the DNS step, never retarget.
-    fn main_ready(old: &Adapter, profile: Profile) -> bool {
+    fn route_ready(old: &Adapter, gateway: std::net::Ipv4Addr, dns: std::net::Ipv4Addr) -> bool {
         for attempt in 0..=10 {
             if attempt != 0 {
                 sleep(Duration::from_millis(200));
@@ -167,14 +171,12 @@ mod windows {
             if !a.up
                 || a.dhcp
                 || (!a.addresses.is_empty() && a.addresses != old.addresses)
-                || (!a.gateways.is_empty()
-                    && a.gateways != old.gateways
-                    && a.gateways != [profile.main])
-                || (!a.dns.is_empty() && a.dns != old.dns && a.dns != [profile.main])
+                || (!a.gateways.is_empty() && a.gateways != old.gateways && a.gateways != [gateway])
+                || (!a.dns.is_empty() && a.dns != old.dns && a.dns != [dns])
             {
                 return false;
             }
-            if a.addresses == old.addresses && a.gateways == [profile.main] {
+            if a.addresses == old.addresses && a.gateways == [gateway] {
                 return true;
             }
         }
@@ -185,13 +187,54 @@ mod windows {
         apply_plan(guid, index, plan, None)
     }
 
-    pub fn fallback(a: &Adapter, profile: Profile) -> Result<(), Failure> {
+    fn fallback(a: &Adapter, profile: Profile) -> Result<(), Failure> {
         apply_plan(
             &a.guid,
             a.index,
             Plan::new(Mode::Main, false, Some(profile)).ok_or(Failure::Changed)?,
             Some(a),
         )
+    }
+
+    pub fn automatic(a: &Adapter, plan: Plan) -> Result<(), Failure> {
+        let Plan::Static {
+            profile,
+            gateway,
+            dns,
+        } = plan
+        else {
+            return Err(Failure::Changed);
+        };
+        let result = apply_plan(&a.guid, a.index, plan, Some(a));
+        if gateway == profile.main {
+            return result;
+        }
+
+        // Verify the actual path once the ordinary default route has taken over.
+        // A partial write or a failed health check should not strand the PC.
+        if result.is_ok()
+            && crate::failover::poll(&a.guid, profile, false, false).0
+                == crate::failover::Check::Healthy
+        {
+            return Ok(());
+        }
+        // Never undo another actor's change if the preflight stopped us
+        // before our address command ran.
+        if !matches!(
+            result,
+            Ok(()) | Err(Failure::Dns | Failure::ChangedAfterAddress | Failure::Unverified)
+        ) {
+            return result;
+        }
+        if let Some(current) = find(&a.guid, a.index).filter(|c| {
+            crate::failover::eligible(c, &a.guid, profile)
+                && c.automatic_dns == Some(false)
+                && (c.dns == a.dns || c.dns == [dns])
+        }) {
+            fallback(&current, profile)?;
+            return Err(Failure::RolledBack);
+        }
+        result.and(Err(Failure::Unverified))
     }
 
     fn apply_plan(
@@ -210,29 +253,68 @@ mod windows {
             plan,
         )?;
         let mut first = true;
+        let mut wrote_address = false;
         execute(
             index,
             plan,
             || {
                 if let Some(old) = automatic {
-                    let Plan::Static { profile, .. } = plan else {
+                    let Plan::Static {
+                        profile,
+                        gateway,
+                        dns,
+                    } = plan
+                    else {
                         return false;
                     };
                     if !first {
-                        return main_ready(old, profile);
+                        wrote_address = true;
+                        return route_ready(old, gateway, dns);
                     }
                     first = false;
                     return find(guid, index).is_some_and(|current| {
-                        crate::failover::eligible(&current, &old.guid, profile)
+                        let from_expected = if gateway == profile.main {
+                            crate::failover::eligible(&current, &old.guid, profile)
+                        } else {
+                            crate::failover::on_main(&current, &old.guid, profile)
+                        };
+                        from_expected
                             && current.dns == old.dns
+                            && current.automatic_dns == old.automatic_dns
                     });
                 }
                 find(guid, index).is_some()
             },
             netsh,
-        )?;
+        )
+        .map_err(|e| {
+            if e == Failure::Changed && wrote_address {
+                Failure::ChangedAfterAddress
+            } else {
+                e
+            }
+        })?;
         for _ in 0..20 {
-            if find(guid, index).is_some_and(|a| plan.matches(&a)) {
+            if find(guid, index).is_some_and(|a| {
+                if let (
+                    Some(_),
+                    Plan::Static {
+                        profile,
+                        gateway,
+                        dns,
+                    },
+                ) = (automatic, plan)
+                {
+                    return if gateway == profile.main {
+                        crate::failover::on_main(&a, guid, profile)
+                    } else {
+                        crate::failover::eligible(&a, guid, profile)
+                            && a.dns == [dns]
+                            && a.automatic_dns == Some(false)
+                    };
+                }
+                plan.matches(&a)
+            }) {
                 return Ok(());
             }
             sleep(Duration::from_millis(250));

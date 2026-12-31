@@ -1,19 +1,53 @@
 use super::*;
 use std::cell::RefCell;
 use windows_sys::Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::GetKeyState};
-pub const WIDTH: i32 = 832;
-pub const HEIGHT: i32 = 584;
+pub const WIDTH: i32 = 792;
+pub const HEIGHT: i32 = 504;
 pub const ACT: u32 = WM_APP + 7;
-#[derive(Default)]
+const REFRESH: (i32, i32, i32, i32) = (678, 22, 90, 32);
+const NAV: [usize; 6] = [1, 2, 7, 4, 8, 3];
+const QUIT_Y: i32 = 472;
+const LEFT: i32 = 208;
+const RIGHT: i32 = WIDTH - 24;
+const ROW_H: i32 = 52;
+const ROW_TOP: i32 = 206;
+const GROUP_GAP: i32 = 10;
+const STATS_Y: i32 = 380;
+fn nav_y(i: usize) -> i32 {
+    86 + i as i32 * 43 + if i >= 4 { 12 } else { 0 }
+}
+fn split_at(tab: usize) -> usize {
+    match tab {
+        0 | 3 => 2,
+        1 => 4,
+        _ => 3,
+    }
+}
+fn row_y(tab: usize, i: usize) -> i32 {
+    ROW_TOP + ROW_H * i as i32 + if i >= split_at(tab) { GROUP_GAP } else { 0 }
+}
+pub(super) unsafe fn invalidate_stats(h: HWND) {
+    invalidate(h, 12, STATS_Y - 15, 158, 56)
+}
+#[derive(Debug, PartialEq)]
+pub(super) enum Repaint {
+    None,
+    Ping,
+    Page,
+}
+
+#[derive(Default, PartialEq)]
 pub struct View {
     pub dark: bool,
     pub english: bool,
     pub tab: usize,
     pub title: String,
+    pub updated: String,
     pub detail: String,
     pub active: bool,
-    pub signal: String,
+    pub addresses: [String; 2],
     pub refresh: String,
+    pub pings: [Probe; 2],
     pub hint: String,
     pub warning: bool,
     pub selected: Option<usize>,
@@ -28,31 +62,64 @@ pub struct View {
     pub hover: usize,
     pub pressed: usize,
 }
+impl View {
+    // Compare the old fields in place. Both strings and row data move into
+    // the new view without an extra copy of the previous snapshot.
+    pub(super) fn replace(&mut self, next: View) -> Repaint {
+        let ping_changed = self.pings != next.pings;
+        self.pings = next.pings;
+        if *self != next {
+            *self = next;
+            Repaint::Page
+        } else if ping_changed {
+            Repaint::Ping
+        } else {
+            Repaint::None
+        }
+    }
+}
+
+#[test]
+fn repaint_only_the_changed_content() {
+    let mut view = View::default();
+    assert_eq!(view.replace(View::default()), Repaint::None);
+    let new = View {
+        pings: [Probe::Reply(5), Probe::NoReply],
+        ..Default::default()
+    };
+    assert_eq!(view.replace(new), Repaint::Ping);
+    assert_eq!(view.pings[1], Probe::NoReply);
+    let next = View {
+        hint: "Offline".into(),
+        pings: view.pings,
+        ..Default::default()
+    };
+    assert_eq!(view.replace(next), Repaint::Page);
+    assert_eq!(view.hint, "Offline");
+}
+pub(super) unsafe fn invalidate_ping(h: HWND) {
+    invalidate(h, LEFT + 324, 106, RIGHT - LEFT - 324, 36)
+}
 thread_local! {pub static VIEW:RefCell<View>=RefCell::default();}
 fn enabled(v: &View, id: usize) -> bool {
     action_enabled(id, v.busy, v.available)
 }
-fn buttons(v: &View) -> Vec<(usize, i32, i32, i32, i32)> {
-    let mut items: Vec<_> = (0..4)
-        .map(|i| (i + 1, 14, 102 + i as i32 * 52, 168, 44))
-        .collect();
-    items.push((7, 14, 310, 168, 44));
-    if enabled(v, 8) {
-        items.push((8, 14, 362, 168, 44));
-    }
-    if enabled(v, 5) {
-        items.push((5, 248, 145, 112, 37));
-    }
-    for (i, (id, _, _)) in v.rows.iter().enumerate() {
-        let y = 268 + 58 * i as i32;
-        if *id != 0 && enabled(v, *id) {
-            items.push((*id, 224, y, 580, 58));
-        }
-    }
-    if enabled(v, 6) {
-        items.push((6, 14, 523, 168, 42));
-    }
-    items
+// Mouse movement and partial repaints can scan targets without allocating.
+fn buttons(v: &View) -> impl Iterator<Item = (usize, i32, i32, i32, i32)> + '_ {
+    let nav = NAV
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (id, 8, nav_y(i) - 19, 168, 38));
+    let (x, y, w, h) = REFRESH;
+    let rows = v
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _, _))| (*id, LEFT, row_y(v.tab, i), RIGHT - LEFT, ROW_H));
+    nav.chain([(5, x, y, w, h)])
+        .chain(rows)
+        .chain([(6, 8, QUIT_Y - 18, 168, 36)])
+        .filter(|&(id, ..)| id != 0 && enabled(v, id))
 }
 pub unsafe fn invalidate(h: HWND, x: i32, y: i32, w: i32, ht: i32) {
     let mut r = zeroed();
@@ -66,14 +133,13 @@ pub unsafe fn invalidate(h: HWND, x: i32, y: i32, w: i32, ht: i32) {
     InvalidateRect(h, &dirty, 0);
 }
 pub unsafe fn invalidate_button(h: HWND, v: &View, id: usize) {
-    if let Some((_, x, y, w, ht)) = buttons(v).into_iter().find(|b| b.0 == id) {
+    if let Some((_, x, y, w, ht)) = buttons(v).find(|b| b.0 == id) {
         invalidate(h, x - 2, y - 2, w + 4, ht + 4);
     }
 }
 pub fn hit(x: i32, y: i32) -> usize {
     VIEW.with_borrow(|v| {
         buttons(v)
-            .into_iter()
             .find(|&(_, a, b, w, h)| x >= a && y >= b && x < a + w && y < b + h)
             .map_or(0, |p| p.0)
     })
@@ -84,9 +150,12 @@ pub unsafe fn key(h: HWND, k: usize) {
         return;
     }
     VIEW.with_borrow_mut(|v| {
-        let items = buttons(v);
         match k {
+            0x74 if enabled(v, 5) => {
+                PostMessageW(h, ACT, 5, 1);
+            } // F5
             9 | 37..=40 => {
+                let items: Vec<_> = buttons(v).collect();
                 let back = k == 37 || k == 38 || (k == 9 && GetKeyState(16) < 0);
                 let ix = items.iter().position(|a| a.0 == v.focus);
                 let n = items.len();
@@ -155,23 +224,42 @@ pub unsafe fn chinese_menu_label(h: HWND) -> &'static str {
 }
 pub fn anchor(action: usize) -> POINT {
     VIEW.with_borrow(|v| {
-        buttons(v).into_iter().find(|b| b.0 == action).map_or(
-            POINT { x: 32, y: 100 },
-            |(_, x, y, w, h)| POINT {
+        buttons(v)
+            .find(|b| b.0 == action)
+            .map_or(POINT { x: 32, y: 100 }, |(_, x, y, w, h)| POINT {
                 x: x + w - 8,
                 y: y + h - 4,
-            },
-        )
+            })
     })
 }
+// Keep GDI resources local to a single paint, including during a DPI change.
+type FontKey = (bool, i32, bool);
 struct Canvas {
     dc: HDC,
     english: bool,
+    fonts: RefCell<Vec<(FontKey, HFONT)>>,
+}
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        for &(_, font) in self.fonts.get_mut().iter() {
+            unsafe {
+                DeleteObject(font);
+            }
+        }
+    }
 }
 fn rgb(c: u32) -> u32 {
     (c & 255) << 16 | c & 0xff00 | c >> 16
 }
 impl Canvas {
+    fn new(dc: HDC, english: bool) -> Self {
+        Self {
+            dc,
+            english,
+            fonts: RefCell::new(Vec::with_capacity(12)),
+        }
+    }
+
     unsafe fn rect(&self, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32) {
         let b = CreateSolidBrush(rgb(color));
         let prev = SelectObject(self.dc, b);
@@ -193,41 +281,62 @@ impl Canvas {
         color: u32,
         align: u32,
     ) {
-        let family = if self.english {
-            "Segoe UI"
+        let latin = self.english || t.is_ascii();
+        let key = (latin, size, bold);
+        let mut fonts = self.fonts.borrow_mut();
+        let font = if let Some((_, font)) = fonts.iter().find(|(k, _)| *k == key) {
+            *font
         } else {
-            "Microsoft YaHei UI"
-        };
-        let make_font = |family: &str| {
-            CreateFontW(
-                -size,
-                0,
-                0,
-                0,
-                if bold { 600 } else { 400 },
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                ANTIALIASED_QUALITY as u32,
-                0,
-                wide(family).as_ptr(),
-            )
-        };
-        let mut font = make_font(family);
-        let old = SelectObject(self.dc, font);
-        if !self.english {
-            let mut glyph = 0u16;
-            GetGlyphIndicesW(self.dc, wide("中").as_ptr(), 1, &mut glyph, 1);
-            if glyph == 0xffff || glyph == 0 {
-                let fallback = make_font("Noto Sans CJK SC");
-                SelectObject(self.dc, fallback);
-                DeleteObject(font);
-                font = fallback;
+            let family = if latin {
+                windows_sys::w!("Segoe UI")
+            } else {
+                windows_sys::w!("Microsoft YaHei UI")
+            };
+            let make_font = |family| {
+                CreateFontW(
+                    -size,
+                    0,
+                    0,
+                    0,
+                    if bold { 600 } else { 400 },
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    0,
+                    0,
+                    ANTIALIASED_QUALITY as u32,
+                    0,
+                    family,
+                )
+            };
+            let mut font = make_font(family);
+            if !latin && !font.is_null() {
+                let old = SelectObject(self.dc, font);
+                let mut glyph = 0u16;
+                GetGlyphIndicesW(
+                    self.dc,
+                    windows_sys::w!("中"),
+                    1,
+                    &mut glyph,
+                    GGI_MARK_NONEXISTING_GLYPHS,
+                );
+                SelectObject(self.dc, old);
+                if glyph == 0xffff || glyph == 0 {
+                    let fallback = make_font(windows_sys::w!("Noto Sans CJK SC"));
+                    if !fallback.is_null() {
+                        DeleteObject(font);
+                        font = fallback;
+                    }
+                }
             }
-        }
+            if font.is_null() {
+                return;
+            }
+            fonts.push((key, font));
+            font
+        };
+        let old = SelectObject(self.dc, font);
         SetTextColor(self.dc, rgb(color));
         let mut rect = RECT {
             left: x,
@@ -243,29 +352,29 @@ impl Canvas {
             align | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
         SelectObject(self.dc, old);
-        DeleteObject(font);
     }
-    unsafe fn line(&self, points: &[(i32, i32)], width: i32, color: u32) {
+    unsafe fn line<const N: usize>(&self, points: &[(i32, i32); N], width: i32, color: u32) {
         let p = CreatePen(PS_SOLID, width, rgb(color));
         let old = SelectObject(self.dc, p);
-        let path: Vec<_> = points.iter().map(|&(x, y)| POINT { x, y }).collect();
-        Polyline(self.dc, path.as_ptr(), path.len() as i32);
+        let path = points.map(|(x, y)| POINT { x, y });
+        Polyline(self.dc, path.as_ptr(), N as i32);
         SelectObject(self.dc, old);
         DeleteObject(p);
     }
     unsafe fn icon(&self, id: usize, x: i32, y: i32, color: u32) {
-        let line = |a: &[(i32, i32)]| {
-            let pts: Vec<_> = a.iter().map(|&(i, j)| (i + x, j + y)).collect();
-            self.line(&pts, 2, color);
-        };
+        macro_rules! line {
+            ($points:expr) => {
+                self.line(&$points.map(|(dx, dy)| (x + dx, y + dy)), 2, color)
+            };
+        }
         match id {
             1 => {
-                line(&[(-9, -4), (8, -4), (4, -8)]);
-                line(&[(9, 4), (-8, 4), (-4, 8)]);
+                line!([(-9, -4), (8, -4), (4, -8)]);
+                line!([(9, 4), (-8, 4), (-4, 8)]);
             }
             2 => {
-                line(&[(0, -5), (0, 2), (-7, 2), (-7, 5)]);
-                line(&[(0, 2), (7, 2), (7, 5)]);
+                line!([(0, -5), (0, 2), (-7, 2), (-7, 5)]);
+                line!([(0, 2), (7, 2), (7, 5)]);
                 for (a, b) in [(0, -6), (-7, 6), (7, 6)] {
                     self.rect(x + a - 3, y + b - 3, 6, 6, 2, color);
                 }
@@ -278,16 +387,16 @@ impl Canvas {
                 }
             }
             4 => {
-                line(&[(-9, -8), (-9, 8), (10, 8)]);
-                line(&[(-5, 2), (-1, -3), (3, 0), (9, -7)]);
+                line!([(-9, -8), (-9, 8), (10, 8)]);
+                line!([(-5, 2), (-1, -3), (3, 0), (9, -7)]);
             }
             8 => {
-                line(&[(-10, -8), (10, -8), (10, 8), (-10, 8), (-10, -8)]);
-                line(&[(-4, 0), (4, 0)]);
-                line(&[(0, -4), (0, 4)]);
+                line!([(-10, -8), (10, -8), (10, 8), (-10, 8), (-10, -8)]);
+                line!([(-4, 0), (4, 0)]);
+                line!([(0, -4), (0, 4)]);
             }
             7 => {
-                line(&[
+                line!([
                     (0, -10),
                     (9, -6),
                     (8, 2),
@@ -298,34 +407,54 @@ impl Canvas {
                     (-9, -6),
                     (0, -10),
                 ]);
-                line(&[(-4, 0), (-1, 3), (4, -3)]);
+                line!([(-4, 0), (-1, 3), (4, -3)]);
             }
             6 => {
-                line(&[(0, -8), (-8, -8), (-8, 8), (0, 8)]);
-                line(&[(-2, 0), (10, 0)]);
-                line(&[(5, -5), (10, 0), (5, 5)]);
+                line!([(0, -8), (-8, -8), (-8, 8), (0, 8)]);
+                line!([(-2, 0), (10, 0)]);
+                line!([(5, -5), (10, 0), (5, 5)]);
             }
             _ => (),
         }
     }
     unsafe fn draw(&self, v: &View, bounds: RECT) {
-        let (bg, rail, fg, sub, accent, tint, rule, hover, soft, switch) = if v.dark {
-            (
-                0x151b21, 0x0e141a, 0xf8f6f1, 0xb4b4be, 0x62dfcb, 0x163937, 0x2b363f, 0x272830,
-                0x202b33, 0x595d69,
-            )
-        } else {
-            (
-                0xffffff, 0xf3f7f7, 0x25242b, 0x686972, 0x00796e, 0xd8f4ee, 0xe9e8e6, 0xf8f7f5,
-                0xf3f2ef, 0xb2b4bf,
-            )
-        };
-        let tr = |a, b| if v.english { b } else { a };
+        let tr = |zh, en| if v.english { en } else { zh };
         let hot = |id| v.hover == id || v.pressed == id;
+        let ink = |dark, light| if v.dark { dark } else { light };
+        let bg = ink(0x202020, 0xf3f3f3);
+        let rail = ink(0x1c1c1c, 0xededed);
+        let surface = ink(0x2b2b2b, 0xfdfdfd);
+        let text = ink(0xf5f5f5, 0x191919);
+        let sub = ink(0xbdbdbd, 0x606060);
+        let dim = ink(0x868686, 0x858585);
+        let accent = ink(0x60cdff, 0x0067c0);
+        let rule = ink(0x414141, 0xe1e1e1);
+        let border = ink(0x151515, 0xdddddd);
+        let hover = ink(0x333333, 0xf6f6f6);
+        let warn = ink(0xffbd76, 0xa54200);
+        let action = |id, x, y, w| {
+            let down = v.pressed == id;
+            self.rect(x, y - 16, w, 32, 5, ink(0x232323, 0xcfcfcf));
+            let fill = if down {
+                ink(0x303030, 0xe9e9e9)
+            } else if hot(id) {
+                ink(0x434343, 0xf7f7f7)
+            } else {
+                ink(0x393939, 0xffffff)
+            };
+            self.rect(x + 1, y - 15, w - 2, 30, 4, fill);
+            if !down {
+                self.rect(x + 4, y - 15, w - 8, 1, 0, ink(0x515151, 0xffffff))
+            }
+        };
+        let card = |y, h| {
+            self.rect(LEFT, y, RIGHT - LEFT, h, 8, border);
+            self.rect(LEFT + 1, y + 1, RIGHT - LEFT - 2, h - 2, 7, surface);
+        };
         self.rect(0, 0, WIDTH, HEIGHT, 0, bg);
-        self.rect(0, 0, 195, HEIGHT, 0, rail);
-        self.line(&[(195, 0), (195, HEIGHT)], 1, rule);
-        let nav = [
+        self.rect(0, 0, 184, HEIGHT, 0, rail);
+        self.line(&[(184, 0), (184, HEIGHT)], 1, ink(0x303030, 0xdedede));
+        let tab_names = [
             tr("切换网关", "Switch"),
             tr("网络状态", "Network"),
             tr("偏好设置", "Preferences"),
@@ -333,42 +462,51 @@ impl Canvas {
             tr("自动回退", "Failover"),
             tr("地址设置", "Addresses"),
         ];
-        if bounds.left < 196 && bounds.top < 408 {
-            self.rect(22, 29, 38, 38, 12, 0x0c9188);
-            self.line(&[(30, 43), (51, 43), (45, 37)], 3, 0xffffff);
-            self.line(&[(52, 53), (31, 53), (37, 59)], 3, 0xffffff);
-            self.text("Gateway", 71, 40, 116, 21, true, fg, 0);
-            self.text("S W I T C H", 72, 61, 110, 11, true, accent, 0);
-            for (i, label) in nav.iter().enumerate() {
-                let y = 124 + 52 * i as i32;
-                let sel = v.tab == i;
-                let action = if i >= watch::TAB { i + 3 } else { i + 1 };
-                let ink = if sel {
-                    accent
-                } else if hot(action) {
-                    fg
-                } else {
-                    sub
-                };
-                if sel || hot(action) {
-                    self.rect(14, y - 22, 168, 44, 11, if sel { tint } else { rule });
+        if bounds.left < 184 && bounds.top < 349 {
+            self.rect(18, 24, 28, 28, 7, 0x008e86);
+            self.line(&[(24, 34), (39, 34), (35, 30)], 2, 0xffffff);
+            self.line(&[(39, 42), (24, 42), (28, 46)], 2, 0xffffff);
+            self.text("Gateway Switch", 54, 38, 126, 15, true, text, 0);
+            for (i, id) in NAV.into_iter().enumerate() {
+                let y = nav_y(i);
+                let tab = if id >= 7 { id - 3 } else { id - 1 };
+                let selected = v.tab == tab;
+                if selected || hot(id) {
+                    self.rect(
+                        8,
+                        y - 19,
+                        168,
+                        38,
+                        5,
+                        if selected {
+                            ink(0x343434, 0xdedede)
+                        } else {
+                            ink(0x292929, 0xe5e5e5)
+                        },
+                    );
                 }
-                self.icon(action, 39, y, ink);
-                self.text(label, 63, y, 114, 15, sel, ink, 0);
+                if selected {
+                    self.rect(8, y - 9, 3, 18, 2, accent);
+                }
+                let color = if enabled(v, id) { text } else { dim };
+                self.icon(
+                    id,
+                    30,
+                    y,
+                    if selected {
+                        accent
+                    } else if hot(id) {
+                        color
+                    } else {
+                        sub
+                    },
+                );
+                self.text(tab_names[tab], 53, y, 118, 14, selected, color, 0);
             }
+            let divider = (nav_y(3) + nav_y(4)) / 2;
+            self.line(&[(19, divider), (164, divider)], 1, rule);
         }
-        if bounds.left < 196 && bounds.bottom > 410 {
-            self.text("IPv4", 27, 434, 100, 12, true, sub, 0);
-            self.text(
-                env!("CARGO_PKG_VERSION"),
-                108,
-                434,
-                60,
-                12,
-                false,
-                sub,
-                DT_RIGHT,
-            );
+        if bounds.left < 184 && bounds.bottom > 350 {
             let mut stats = v.stats.split('·');
             let cpu = stats
                 .next()
@@ -377,200 +515,291 @@ impl Canvas {
                 .trim_start_matches("CPU")
                 .trim();
             let memory = stats.next().unwrap_or_default().trim();
-            for (i, (label, value)) in [("CPU", cpu), (tr("内存", "Memory"), memory)]
-                .iter()
-                .enumerate()
+            for (i, (name, value)) in [
+                ("CPU", cpu),
+                (tr("内存", "Memory"), memory),
+                (
+                    tr("版本", "Version"),
+                    concat!("v", env!("CARGO_PKG_VERSION")),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
             {
-                let y = 464 + i as i32 * 25;
-                self.text(label, 27, y, 66, 13, false, sub, 0);
-                self.text(value, 88, y, 80, 13, false, fg, DT_RIGHT);
+                let y = STATS_Y + i as i32 * 24;
+                self.text(name, 20, y, 63, 12, false, sub, 0);
+                self.text(value, 82, y, 81, 12, false, sub, DT_RIGHT);
             }
-            self.rect(24, 511, 146, 1, 0, rule);
+            self.line(&[(19, 448), (164, 448)], 1, rule);
             if !v.busy && hot(6) {
-                self.rect(14, 523, 168, 42, 10, tint)
+                self.rect(8, QUIT_Y - 18, 168, 36, 5, ink(0x333333, 0xdedede))
             }
-            let quit_ink = if v.busy {
-                switch
-            } else if hot(6) {
-                accent
-            } else {
-                sub
-            };
-            self.icon(6, 39, 544, quit_ink);
+            let color = if v.busy { dim } else { text };
+            self.icon(6, 30, QUIT_Y, if v.busy { dim } else { sub });
             self.text(
                 tr("退出应用", "Quit app"),
-                63,
-                544,
-                115,
+                53,
+                QUIT_Y,
+                116,
                 14,
                 false,
-                quit_ink,
+                color,
                 0,
             );
         }
-        if bounds.right > 222 && bounds.top < 210 {
-            landscape::draw(self.dc, v.dark);
-            self.rect(249, 48, 8, 8, 4, if v.active { 0x8ff5c6 } else { 0xffcf89 });
-            self.text(&v.title, 266, 52, 345, 14, true, 0xfff7ea, 0);
-            self.text(&v.detail, 247, 86, 302, 26, true, 0xffffff, 0);
-            self.text(&v.signal, 249, 118, 365, 14, false, 0xffeee7, 0);
+        if bounds.right > LEFT && bounds.top < 155 {
+            let (x, y, w, h) = REFRESH;
+            let cy = y + h / 2;
             self.rect(
-                248,
-                145,
-                112,
-                37,
-                19,
-                if v.busy {
-                    0x94abae
-                } else if hot(5) {
-                    0xbff5ed
+                LEFT,
+                cy - 5,
+                10,
+                10,
+                5,
+                if v.active {
+                    ink(0x6ccb5f, 0x0e7a0d)
                 } else {
-                    0xf4fffc
+                    dim
                 },
             );
-            let ring: Vec<_> = (0..=22)
-                .map(|i| {
-                    let t = 0.4 + i as f64 * 0.24;
-                    (
-                        275 + (7. * t.cos()).round() as i32,
-                        163 + (7. * t.sin()).round() as i32,
-                    )
-                })
-                .collect();
-            self.line(&ring, 2, 0x154643);
-            self.line(&[(276, 159), (281, 159), (281, 154)], 2, 0x154643);
-            self.text(&v.refresh, 286, 163, 64, 14, true, 0x154643, DT_CENTER);
-        }
-        if bounds.right > 222 && bounds.bottom > 213 {
-            self.text(nav[v.tab], 225, 237, 205, 20, true, fg, 0);
+            self.text(&v.detail, LEFT + 21, cy, 242, 23, true, text, 0);
+            let status = |label: &str, y, size| {
+                self.text(
+                    label,
+                    LEFT + 268,
+                    y,
+                    x - LEFT - 282,
+                    size,
+                    false,
+                    sub,
+                    DT_RIGHT,
+                );
+            };
+            if v.updated.is_empty() {
+                status(&v.title, cy, 13);
+            } else {
+                status(&v.title, cy - 9, 13);
+                status(&v.updated, cy + 10, 12);
+            }
+            action(5, x, cy, w);
+            let cx = x + 18;
+            let ring = [
+                (6, 2),
+                (5, 3),
+                (4, 4),
+                (3, 5),
+                (2, 6),
+                (1, 6),
+                (-1, 6),
+                (-2, 6),
+                (-3, 5),
+                (-4, 4),
+                (-5, 3),
+                (-6, 2),
+                (-6, 0),
+                (-6, -1),
+                (-5, -3),
+                (-5, -4),
+                (-4, -5),
+                (-2, -5),
+                (-1, -6),
+                (0, -6),
+                (2, -6),
+                (3, -5),
+                (4, -4),
+                (5, -3),
+            ]
+            .map(|(x, y)| (cx + x, cy + y));
+            let refresh_ink = if v.busy { dim } else { text };
+            self.line(&ring, 2, refresh_ink);
+            self.line(
+                &[(cx, cy - 4), (cx + 5, cy - 4), (cx + 5, cy - 9)],
+                2,
+                refresh_ink,
+            );
             self.text(
-                &v.hint,
-                434,
-                238,
-                369,
+                &v.refresh,
+                x + 27,
+                cy,
+                w - 31,
                 13,
                 false,
-                if v.warning {
-                    if v.dark {
-                        0xffb387
-                    } else {
-                        0xb5441d
-                    }
+                refresh_ink,
+                DT_CENTER,
+            );
+
+            card(72, 76);
+            let metrics = [
+                (LEFT, 162, tr("本机 IPv4", "Local IPv4")),
+                (LEFT + 162, 162, tr("默认网关", "Default gateway")),
+                (LEFT + 324, 118, tr("网关 Ping", "Gateway ping")),
+                (LEFT + 442, 118, tr("外网 Ping", "Internet ping")),
+            ];
+            for (i, (left, width, label)) in metrics.into_iter().enumerate() {
+                if i > 0 {
+                    self.line(&[(left, 89), (left, 131)], 1, rule);
+                }
+                self.text(label, left + 15, 94, width - 20, 13, false, sub, 0);
+                if i < 2 {
+                    self.text(
+                        &v.addresses[i],
+                        left + 15,
+                        121,
+                        width - 20,
+                        16,
+                        true,
+                        text,
+                        0,
+                    );
                 } else {
-                    sub
-                },
+                    let p = v.pings[i - 2];
+                    let color = match p {
+                        Probe::NoReply => warn,
+                        Probe::Skipped => dim,
+                        _ => text,
+                    };
+                    self.text(
+                        &p.label(v.english),
+                        left + 15,
+                        121,
+                        width - 20,
+                        17,
+                        true,
+                        color,
+                        0,
+                    );
+                }
+            }
+        }
+        if bounds.right > LEFT && bounds.bottom > 155 {
+            self.text(tab_names[v.tab], LEFT, 179, 190, 19, true, text, 0);
+            self.text(
+                &v.hint,
+                LEFT + 195,
+                180,
+                RIGHT - LEFT - 195,
+                13,
+                false,
+                if v.warning { warn } else { sub },
                 DT_RIGHT,
             );
-            self.rect(224, 266, 580, 292, 16, rule);
-            self.rect(225, 267, 578, 290, 15, bg);
+            let split = split_at(v.tab);
+            card(ROW_TOP, ROW_H * split as i32);
+            card(row_y(v.tab, split), ROW_H * (5 - split) as i32);
             for (i, (id, label, value)) in v.rows.iter().enumerate() {
                 let id = *id;
-                let y = 297 + 58 * i as i32;
-                if i > 0 {
-                    self.line(&[(247, y - 29), (779, y - 29)], 1, rule)
-                }
+                let y = row_y(v.tab, i) + ROW_H / 2;
                 let enabled = enabled(v, id);
-                if id != 0 && enabled && hot(id) {
-                    self.rect(228, y - 27, 572, 53, 11, hover)
-                }
                 let selected = v.selected == Some(id);
-                let ink = if !enabled {
-                    switch
-                } else if selected {
-                    accent
-                } else {
-                    fg
-                };
-                self.text(label, 248, y, 210, 15, selected, ink, 0);
+                let color = if enabled { text } else { dim };
+                if i != 0 && i != split {
+                    self.line(
+                        &[(LEFT + 1, y - ROW_H / 2), (RIGHT - 1, y - ROW_H / 2)],
+                        1,
+                        rule,
+                    );
+                }
+                if id != 0 && enabled && hot(id) {
+                    self.rect(
+                        LEFT + 2,
+                        y - ROW_H / 2 + 2,
+                        RIGHT - LEFT - 4,
+                        ROW_H - 4,
+                        5,
+                        hover,
+                    );
+                }
+                self.text(label, LEFT + 16, y, 195, 14, selected, color, 0);
                 match id {
-                    0 => self.text(value, 440, y, 338, 15, false, sub, DT_RIGHT),
-                    11 | 24 | 31..=33 | 42 | 50 => {
-                        let checked = v.checked.contains(&id);
-                        self.text(value, 453, y, 265, 14, false, sub, DT_RIGHT);
-                        self.rect(
-                            737,
-                            y - 12,
-                            42,
-                            24,
-                            12,
-                            if checked && enabled { 0x0c9188 } else { switch },
+                    0 => self.text(
+                        value,
+                        LEFT + 214,
+                        y,
+                        RIGHT - LEFT - 230,
+                        14,
+                        false,
+                        if v.tab == 3 { text } else { sub },
+                        DT_RIGHT,
+                    ),
+                    11 | 24 | 31..=33 | 42 | 50 | 52 => {
+                        self.text(
+                            value,
+                            LEFT + 212,
+                            y,
+                            RIGHT - LEFT - 286,
+                            13,
+                            false,
+                            sub,
+                            DT_RIGHT,
                         );
-                        self.rect(if checked { 758 } else { 740 }, y - 9, 18, 18, 9, 0xffffff);
+                        let x = RIGHT - 56;
+                        let on = v.checked.contains(&id);
+                        if on {
+                            self.rect(x, y - 10, 40, 20, 10, if enabled { accent } else { dim });
+                        } else {
+                            self.rect(x, y - 10, 40, 20, 10, sub);
+                            self.rect(
+                                x + 1,
+                                y - 9,
+                                38,
+                                18,
+                                9,
+                                if hot(id) { hover } else { surface },
+                            );
+                        }
+                        self.rect(
+                            x + if on { 24 } else { 4 },
+                            y - 6,
+                            12,
+                            12,
+                            6,
+                            if on { ink(0x111111, 0xffffff) } else { sub },
+                        );
                     }
                     12..=14 => {
                         self.text(
                             value,
-                            450,
+                            429,
                             y,
-                            188,
-                            15,
+                            189,
+                            14,
                             false,
-                            if enabled { sub } else { switch },
+                            if enabled { sub } else { dim },
                             DT_RIGHT,
                         );
-                        self.rect(
-                            660,
-                            y - 17,
-                            119,
-                            34,
-                            10,
-                            if selected || (hot(id) && enabled) {
-                                tint
-                            } else {
-                                soft
-                            },
-                        );
-                        let text = if id != 14 && !v.has_profile {
-                            tr("设置", "Set up")
-                        } else if selected {
-                            v.pending.unwrap_or(tr("当前配置", "Current"))
-                        } else if id == 14 {
-                            tr("恢复", "Restore")
+                        if selected && v.pending.is_none() {
+                            self.line(&[(656, y), (660, y + 4), (668, y - 5)], 2, accent);
+                            self.text(tr("当前配置", "Current"), 677, y, 75, 14, true, accent, 0);
                         } else {
-                            tr("切换", "Switch")
-                        };
-                        self.text(
-                            text,
-                            660,
-                            y,
-                            119,
-                            14,
-                            true,
-                            if !enabled {
-                                switch
-                            } else if selected || hot(id) {
-                                accent
+                            let caption = if id != 14 && !v.has_profile {
+                                tr("设置", "Set up")
+                            } else if selected {
+                                v.pending.unwrap_or_default()
+                            } else if id == 14 {
+                                tr("恢复", "Restore")
                             } else {
-                                fg
-                            },
-                            DT_CENTER,
-                        );
+                                tr("切换", "Switch")
+                            };
+                            action(id, 640, y, 112);
+                            self.text(
+                                caption,
+                                640,
+                                y,
+                                112,
+                                14,
+                                false,
+                                if enabled && selected { accent } else { color },
+                                DT_CENTER,
+                            );
+                        }
                     }
                     43 | 44 => {
-                        self.rect(612, y - 17, 167, 34, 10, if hot(id) { tint } else { soft });
-                        self.text(
-                            value,
-                            612,
-                            y,
-                            167,
-                            14,
-                            true,
-                            if hot(id) { accent } else { fg },
-                            DT_CENTER,
-                        );
+                        action(id, 610, y, 142);
+                        self.text(value, 610, y, 142, 14, false, color, DT_CENTER);
                     }
                     _ => {
-                        self.text(
-                            value,
-                            455,
-                            y,
-                            299,
-                            15,
-                            false,
-                            if hot(id) { accent } else { fg },
-                            DT_RIGHT,
-                        );
-                        self.line(&[(767, y - 2), (772, y + 3), (777, y - 2)], 2, sub);
+                        self.text(value, 422, y, 304, 14, false, color, DT_RIGHT);
+                        self.line(&[(739, y - 2), (744, y + 3), (749, y - 2)], 2, sub);
                     }
                 }
             }
@@ -588,70 +817,54 @@ impl Canvas {
         }
     }
 }
-// Supersample at low DPI to keep the small line icons and type smooth.
+// Rasterize just the dirty rectangle at the monitor's physical resolution.
+// Use a short-lived DIB section, so pixel pages can be unmapped at the end
+// of paint instead of being retained in a graphics allocator's heap.
 pub unsafe fn paint(h: HWND) {
     let mut ps = zeroed();
     let dest = BeginPaint(h, &mut ps);
     let mut r = zeroed();
     GetClientRect(h, &mut r);
-    if r.right > 0 && r.bottom > 0 {
-        let dc = CreateCompatibleDC(dest);
-        let dirty = ps.rcPaint;
-        let (w, ht) = (dirty.right - dirty.left, dirty.bottom - dirty.top);
-        if w <= 0 || ht <= 0 {
-            DeleteDC(dc);
-            EndPaint(h, &ps);
-            return;
-        }
+    let dirty = ps.rcPaint;
+    let (w, ht) = (dirty.right - dirty.left, dirty.bottom - dirty.top);
+    if !dest.is_null() && w > 0 && ht > 0 && r.right > 0 && r.bottom > 0 && foreground(h) {
         let bounds = RECT {
             left: dirty.left * WIDTH / r.right,
             top: dirty.top * HEIGHT / r.bottom,
-            right: dirty.right * WIDTH / r.right,
-            bottom: dirty.bottom * HEIGHT / r.bottom,
+            right: (dirty.right * WIDTH + r.right - 1) / r.right,
+            bottom: (dirty.bottom * HEIGHT + r.bottom - 1) / r.bottom,
         };
-        let scale = if r.right < WIDTH * 2 { 2 } else { 1 };
-        let (sw, sh) = (w * scale, ht * scale);
-        let mut bits = null_mut();
+        let buffer = CreateCompatibleDC(dest);
         let mut info: BITMAPINFO = zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: sw,
-            biHeight: -sh,
+            biWidth: w,
+            biHeight: -ht,
             biPlanes: 1,
             biBitCount: 32,
             ..zeroed()
         };
+        let mut bits = null_mut();
         let bmp = CreateDIBSection(dest, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if !bmp.is_null() && !dc.is_null() {
-            let old = SelectObject(dc, bmp);
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetMapMode(dc, MM_ANISOTROPIC);
-            SetWindowExtEx(dc, WIDTH, HEIGHT, null_mut());
-            SetViewportExtEx(dc, r.right * scale, r.bottom * scale, null_mut());
-            SetViewportOrgEx(dc, -dirty.left * scale, -dirty.top * scale, null_mut());
-            VIEW.with_borrow(|v| {
-                Canvas {
-                    dc,
-                    english: v.english,
-                }
-                .draw(v, bounds)
-            });
+        let buffered = !buffer.is_null() && !bmp.is_null() && !bits.is_null();
+        let dc = if buffered { buffer } else { dest };
+        let old = if buffered {
+            SelectObject(dc, bmp)
+        } else {
+            null_mut()
+        };
+        let saved = SaveDC(dc);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetWindowExtEx(dc, WIDTH, HEIGHT, null_mut());
+        SetViewportExtEx(dc, r.right, r.bottom, null_mut());
+        if buffered {
+            SetViewportOrgEx(dc, -dirty.left, -dirty.top, null_mut());
+        }
+        VIEW.with_borrow(|v| Canvas::new(dc, v.english).draw(v, bounds));
+        RestoreDC(dc, saved);
+        if buffered {
             GdiFlush();
-            if scale == 2 {
-                let px = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (sw * sh) as usize);
-                let w = w as usize;
-                for i in 0..ht as usize {
-                    for j in 0..w {
-                        let k = i * w * 4 + 2 * j;
-                        let (a, b, c, d) = (px[k], px[k + 1], px[k + w * 2], px[k + w * 2 + 1]);
-                        let avg = |mask| ((a & mask) + (b & mask) + (c & mask) + (d & mask)) >> 2;
-                        px[i * w + j] =
-                            (avg(0xff00ffu32) & 0xff00ffu32) | (avg(0xff00u32) & 0xff00u32);
-                    }
-                }
-                info.bmiHeader.biWidth = w as i32;
-                info.bmiHeader.biHeight = -ht;
-            }
             SetDIBitsToDevice(
                 dest,
                 dirty.left,
@@ -668,8 +881,12 @@ pub unsafe fn paint(h: HWND) {
             );
             SelectObject(dc, old);
         }
-        DeleteObject(bmp);
-        DeleteDC(dc);
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !buffer.is_null() {
+            DeleteDC(buffer);
+        }
     }
     EndPaint(h, &ps);
 }
@@ -682,11 +899,8 @@ pub unsafe fn smoke() -> bool {
     ReleaseDC(null_mut(), screen);
     let old = SelectObject(dc, bmp);
     let ok = VIEW.with_borrow(|v| {
-        let items = buttons(v);
         if v.rows.len() != 5
-            || items
-                .iter()
-                .any(|&(_, x, y, w, h)| x < 0 || y < 0 || x + w > WIDTH || y + h > HEIGHT)
+            || buttons(v).any(|(_, x, y, w, h)| x < 0 || y < 0 || x + w > WIDTH || y + h > HEIGHT)
         {
             return false;
         }
@@ -697,13 +911,9 @@ pub unsafe fn smoke() -> bool {
             bottom: HEIGHT,
         };
         SetBkMode(dc, TRANSPARENT as i32);
-        Canvas {
-            dc,
-            english: v.english,
-        }
-        .draw(v, rect);
+        Canvas::new(dc, v.english).draw(v, rect);
         GetPixel(dc, 1, 1) != GetPixel(dc, 220, 10)
-            && GetPixel(dc, 220, 10) != GetPixel(dc, 600, 64)
+            && GetPixel(dc, 220, 10) != GetPixel(dc, 600, 80)
     });
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -720,6 +930,7 @@ fn render_documentation() {
     let mut c = Settings::default();
     c.profiles.insert("demo".into(), EXAMPLE);
     c.watch_guid = "demo".into();
+    c.auto_return = true;
     let mut app = App::new(c, PathBuf::new());
     app.login = Login::Off;
     app.stats = "— · —".into();
@@ -741,6 +952,27 @@ fn render_documentation() {
         internet: Probe::Reply(12),
         outgoing: Some(EXAMPLE.address),
     };
+    // Sample data for the documentation renderer only.
+    for (sample, (local, external)) in app.history.iter_mut().zip([
+        (1, 18),
+        (1, 15),
+        (2, 20),
+        (2, 17),
+        (3, 15),
+        (1, 16),
+        (2, 23),
+        (4, 27),
+        (1, 14),
+        (1, 12),
+        (3, 18),
+        (2, 14),
+        (2, 18),
+        (1, 13),
+        (2, 15),
+        (1, 12),
+    ]) {
+        *sample = [Probe::Reply(local), Probe::Reply(external)]
+    }
     app.watch.last = Some(failover::Check::Healthy);
     let (w, h) = (WIDTH * 2, HEIGHT * 2);
     std::fs::create_dir_all("target").unwrap();
@@ -752,10 +984,19 @@ fn render_documentation() {
         ("diagnostics", 3, true, false),
         ("failover", 4, true, false),
         ("english", 0, true, true),
+        ("timeout-en", 3, false, true),
+        ("timeout-zh", 3, true, false),
     ] {
         app.c.english = english;
         app.c.dark = dark;
         app.tab = tab;
+        if name.starts_with("timeout-") {
+            app.snapshot.gateway = Probe::Reply(0);
+            app.snapshot.internet = Probe::NoReply;
+            app.history[HISTORY_LEN - 1] = [app.snapshot.gateway, app.snapshot.internet];
+            app.c.auto_refresh = false;
+            app.ping_at = "12:34:56".into();
+        }
         app.update();
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
@@ -777,7 +1018,7 @@ fn render_documentation() {
             SetWindowExtEx(dc, WIDTH, HEIGHT, null_mut());
             SetViewportExtEx(dc, w, h, null_mut());
             VIEW.with_borrow(|v| {
-                Canvas { dc, english }.draw(
+                Canvas::new(dc, english).draw(
                     v,
                     RECT {
                         left: 0,

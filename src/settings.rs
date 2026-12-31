@@ -2,6 +2,12 @@ use crate::state::Profile;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct PendingReturn {
+    pub guid: String,
+    pub profile: Profile,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -16,6 +22,9 @@ pub struct Settings {
     pub watch_guid: String,
     pub watch_name: String,
     pub watch_seconds: u32,
+    pub auto_return: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_return: Option<PendingReturn>,
     pub english: bool,
     pub dark: bool,
     pub hidden: bool,
@@ -36,6 +45,8 @@ impl Default for Settings {
             watch_guid: String::new(),
             watch_name: String::new(),
             watch_seconds: crate::failover::DEFAULT_INTERVAL,
+            auto_return: false,
+            pending_return: None,
             english: false,
             dark: true,
             hidden: false,
@@ -76,6 +87,14 @@ impl Settings {
                 if c.profile(&c.watch_guid).is_none() {
                     c.watch_guid.clear();
                     c.watch_name.clear();
+                    c.auto_return = false;
+                }
+                if !c.auto_return
+                    || c.pending_return.as_ref().is_some_and(|r| {
+                        r.guid != c.watch_guid || c.profile(&r.guid) != Some(r.profile)
+                    })
+                {
+                    c.pending_return = None;
                 }
                 Ok(c)
             }
@@ -128,6 +147,7 @@ mod tests {
         assert!(c.follow("a") && c.auto_refresh);
         assert!(c.watch_guid.is_empty());
         assert_eq!(c.watch_seconds, 30);
+        assert!(!c.auto_return && c.pending_return.is_none());
         c.watch_guid = "lan".into();
         c.save(&p).unwrap();
         assert!(Settings::load(&p, false).unwrap().watch_guid.is_empty());
@@ -145,6 +165,17 @@ mod tests {
         assert!(!c.follow("a") && c.follow("b"));
         assert_eq!((c.watch_guid.as_str(), c.watch_seconds), ("lan", 60));
         assert_eq!(c.extra["legacy"], 7);
+        let mut c = c;
+        c.auto_return = true;
+        c.pending_return = Some(PendingReturn {
+            guid: "lan".into(),
+            profile: crate::state::EXAMPLE,
+        });
+        c.save(&p).unwrap();
+        assert!(Settings::load(&p, false).unwrap().pending_return.is_some());
+        c.profiles.get_mut("lan").unwrap().prefix = 25;
+        c.save(&p).unwrap();
+        assert!(Settings::load(&p, false).unwrap().pending_return.is_none());
         assert_eq!(c.text("中", "EN"), "中");
         fs::write(&p, "{").unwrap();
         assert!(Settings::load(&p, false).is_err());

@@ -132,12 +132,12 @@ impl Adapter {
 }
 
 pub fn select<'a>(list: &'a [Adapter], guid: &str, all: bool) -> Option<&'a Adapter> {
-    let mut visible = list.iter().filter(|a| all || !a.noisy());
+    let visible = list.iter().filter(|a| all || !a.noisy());
     if guid.is_empty() {
         visible.min_by_key(|a| {
             (
                 !a.up,
-                a.noisy(),
+                all && a.noisy(),
                 a.gateway().is_none(),
                 a.ip().is_none(),
                 !a.wired,
@@ -146,7 +146,7 @@ pub fn select<'a>(list: &'a [Adapter], guid: &str, all: bool) -> Option<&'a Adap
         })
     } else {
         // A missing pinned adapter must never redirect a write to another one.
-        visible.find(|a| a.guid == guid)
+        list.iter().find(|a| a.guid == guid && (all || !a.noisy()))
     }
 }
 

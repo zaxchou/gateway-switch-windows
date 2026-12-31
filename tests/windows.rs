@@ -61,15 +61,15 @@ fn tray_and_settings() {
         let mut rect = std::mem::zeroed();
         assert_ne!(GetClientRect(h, &mut rect), 0);
         let click = |x: i32, y: i32| {
-            let pos = ((x * rect.right / 832) | ((y * rect.bottom / 584) << 16)) as isize;
+            let pos = ((x * rect.right / 792) | ((y * rect.bottom / 504) << 16)) as isize;
             post(WM_LBUTTONDOWN, 1, pos);
             post(WM_LBUTTONUP, 0, pos);
         };
         let config =
             || serde_json::from_slice::<serde_json::Value>(&fs::read(&settings).unwrap()).unwrap();
         // The queued second click must use the new tab, even before the next paint.
-        click(65, 228);
-        click(748, 471);
+        click(65, 313);
+        click(731, 398);
         until(|| config()["dark"] == false);
         assert_eq!(config()["dns_follow_gateway"], true);
         // Tab to the theme toggle, then activate it twice without losing focus.
@@ -89,16 +89,22 @@ fn tray_and_settings() {
             GetGUIThreadInfo(ui_thread, &mut info) != 0 && info.flags & GUI_INMENUMODE != 0
         };
         // Opening and cancelling the startup selector never changes login settings.
-        click(740, 298);
+        click(725, 232);
         until(menu_open);
         post(WM_KEYDOWN, 35, 0);
+        // Reopening must rebuild the discarded page before the next click.
+        click(731, 450);
+        until(|| config()["show_all"] == false);
         post(WM_KEYDOWN, 27, 0);
         until(|| !menu_open());
         let language_menu = || {
-            click(740, 529);
+            click(725, 450);
             until(menu_open);
         };
         language_menu();
+        // Reopening must rebuild the discarded page before the next click.
+        click(731, 450);
+        until(|| config()["show_all"] == false);
         post(WM_KEYDOWN, 27, 0);
         until(|| !menu_open());
         assert_eq!(config()["english"], false);
@@ -109,16 +115,16 @@ fn tray_and_settings() {
             until(|| config()["english"] == expected);
             until(|| !menu_open());
         }
-        click(70, 332);
+        click(70, 172);
         assert_eq!(config()["watch_seconds"], 30);
-        click(740, 355);
+        click(730, 284);
         until(menu_open);
         post(WM_KEYDOWN, 36, 0);
         post(WM_KEYDOWN, 13, 0);
         until(|| config()["watch_seconds"] == 10);
         assert_eq!(config()["watch_guid"], "");
         // Save a documentation-only profile. No Apply action is sent.
-        click(65, 383);
+        click(65, 270);
         let mut dialog = std::ptr::null_mut();
         until(|| {
             let title: Vec<_> = "地址设置 · Gateway Switch"
@@ -147,7 +153,7 @@ fn tray_and_settings() {
         assert_eq!(profile["prefix"], 26);
         assert_eq!(profile["alternate"], "198.51.100.66");
         assert_eq!(c["watch_guid"], "");
-        click(65, 383);
+        click(65, 270);
         until(|| {
             let title: Vec<_> = "地址设置 · Gateway Switch"
                 .encode_utf16()
@@ -162,16 +168,23 @@ fn tray_and_settings() {
         assert_ne!(PostMessageW(dialog, WM_COMMAND, IDCANCEL as usize, 0), 0);
         until(|| IsWindow(dialog) == 0);
         assert_eq!(config(), c);
-        click(62, 279);
-        click(753, 414);
+        click(62, 215);
+        click(731, 346);
         until(|| config()["auto_refresh"] == false);
-        click(60, 175);
-        click(744, 529);
+        click(60, 129);
+        click(731, 450);
         until(|| config()["show_all"] == true);
+        post(WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        until(|| IsIconic(h) != 0);
+        post(WM_SYSCOMMAND, SC_RESTORE as usize, 0);
+        until(|| IsIconic(h) == 0);
         post(WM_CLOSE, 0, 0);
         until(|| IsWindowVisible(h) == 0);
         post(WM_APP + 1, 0, WM_LBUTTONUP as isize);
         until(|| IsWindowVisible(h) != 0);
+        // Reopening must rebuild the discarded page before the next click.
+        click(731, 450);
+        until(|| config()["show_all"] == false);
         post(WM_KEYDOWN, 27, 0);
         until(|| IsWindowVisible(h) == 0);
         let mut second = Process(

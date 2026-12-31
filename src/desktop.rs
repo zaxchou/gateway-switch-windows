@@ -1,4 +1,3 @@
-mod landscape;
 mod panel;
 mod profile;
 mod watch;
@@ -15,6 +14,8 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::Duration,
 };
+const UI_TIMER: usize = 1;
+const UI_RESTORED: u32 = WM_APP + 9;
 const READY: u32 = WM_APP + 8;
 mod model;
 use panel::{ACT, HEIGHT, VIEW, WIDTH};
@@ -43,7 +44,7 @@ const CLOSE: u32 = WM_APP + 6;
 // Keep mouse, keyboard and tray controls consistent with the dispatch guard.
 fn action_enabled(id: usize, busy: bool, available: bool) -> bool {
     match id {
-        5 | 6 | 8 | 10 | 24 | 30 | 50 | 51 => !busy,
+        5 | 6 | 8 | 10 | 24 | 30 | 50..=52 => !busy,
         11..=14 => !busy && available,
         _ => true,
     }
@@ -56,9 +57,11 @@ unsafe fn alert(h: HWND, msg: &str) {
         MB_ICONINFORMATION,
     );
 }
+const HISTORY_LEN: usize = 16;
+type PingHistory = [[Probe; 2]; HISTORY_LEN];
 enum Event {
     Checked(u64, Instant, failover::Check, Option<Adapter>),
-    Read(u64, std::io::Result<Snapshot>),
+    Read(u64, std::io::Result<Snapshot>, String),
     Applied(Result<(), Failure>),
 }
 struct App {
@@ -70,6 +73,8 @@ struct App {
     sample: (Instant, u64),
     stats: String,
     snapshot: Snapshot,
+    ping_at: String,
+    history: PingHistory,
     generation: u64,
     reading: bool,
     busy: bool,
@@ -135,6 +140,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 _ => (),
             }
             0
+        }
+        WM_SIZE => {
+            // The watchdog uses its own timer and must survive hide/minimize.
+            if w == SIZE_MINIMIZED as usize {
+                KillTimer(h, UI_TIMER);
+            } else if IsWindowVisible(h) != 0 {
+                start_ui_timer(h);
+                PostMessageW(h, UI_RESTORED, 0, 0);
+            }
+            DefWindowProcW(h, m, w, l)
         }
         WM_PAINT => {
             panel::paint(h);
@@ -225,10 +240,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         _ => DefWindowProcW(h, m, w, l),
     }
 }
+unsafe fn start_ui_timer(h: HWND) {
+    SetTimer(h, UI_TIMER, 2000, None);
+}
+unsafe fn foreground(h: HWND) -> bool {
+    IsWindowVisible(h) != 0 && IsIconic(h) == 0
+}
 unsafe fn reveal(h: HWND) {
     ShowWindow(h, SW_RESTORE);
     SetForegroundWindow(h);
-    SetTimer(h, 1, 1000, None);
+    start_ui_timer(h);
 }
 unsafe fn tray_menu(h: HWND, app: &App) {
     let menu = CreatePopupMenu();
@@ -432,42 +453,36 @@ pub fn run() {
         if resumed && !minimized {
             app.tab = watch::TAB
         }
-        app.measure();
         app.refresh(h);
-        app.update();
         if (resumed || !app.c.hidden) && !minimized {
+            app.measure();
+            app.update();
             reveal(h)
-        } else {
-            KillTimer(h, 1);
         }
         let mut msg = zeroed();
         let mut attached = false;
-        let mut prev = String::new();
+        let mut tray_dirty = true;
         loop {
-            let title = app.title();
-            let detail = app.current().map_or("", |a| &a.name);
-            let mut tip = format!("Gateway Switch · {title} · {detail}");
-            if !app.c.watch_guid.is_empty() {
-                tip.push_str(&format!(
-                    " · {} {}",
-                    app.c.text("回退", "Failover"),
-                    app.watch_status()
-                ));
-            }
-            if let Some(msg) = app.watch.notice.take() {
-                watch::notify(&tray, &msg)
-            }
-            if !attached || tip != prev {
-                tray.szTip = [0; 128];
-                for (a, b) in tray.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
-                    *a = b
+            // Mouse, paint and statistics messages do not change the tray data.
+            if tray_dirty || !attached {
+                tray_dirty = false;
+                let tip = app.tray_tip();
+                if let Some(msg) = app.watch.notice.take() {
+                    watch::notify(&tray, &msg)
                 }
-                attached =
-                    Shell_NotifyIconW(if attached { NIM_MODIFY } else { NIM_ADD }, &tray) != 0;
-                if !attached && IsWindowVisible(h) == 0 {
-                    reveal(h)
+                let mut next = [0; 128];
+                for (a, b) in next[..127].iter_mut().zip(tip.encode_utf16()) {
+                    *a = b;
                 }
-                prev = tip;
+                if !attached || tray.szTip != next {
+                    tray.szTip = next;
+                    attached =
+                        Shell_NotifyIconW(if attached { NIM_MODIFY } else { NIM_ADD }, &tray) != 0;
+                    if !attached && IsWindowVisible(h) == 0 {
+                        app.update();
+                        reveal(h)
+                    }
+                }
             }
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
@@ -488,9 +503,12 @@ pub fn run() {
                     if app.tab == 2 {
                         app.login = startup::status(!app.c.watch_guid.is_empty());
                     }
+                    app.measure();
+                    app.refresh(h);
+                    app.update();
                     reveal(h);
-                    app.refresh(h)
                 }
+                UI_RESTORED => {}
                 MENU => tray_menu(h, &app),
                 READD => attached = false,
                 CLOSE => {
@@ -501,13 +519,15 @@ pub fn run() {
                         continue;
                     }
                     ShowWindow(h, SW_HIDE);
-                    landscape::release();
-                    KillTimer(h, 1);
+                    KillTimer(h, UI_TIMER);
+                    // Keep the live snapshot for tray commands, not its formatted page.
+                    VIEW.with_borrow_mut(|v| *v = panel::View::default());
                 }
                 POWER => {
                     if msg.wParam == 4 {
                         KillTimer(h, watch::TIMER);
                         app.watch.invalidate();
+                        app.invalidate_read();
                     } else {
                         app.schedule(h);
                         app.refresh(h)
@@ -526,8 +546,8 @@ pub fn run() {
                     });
                 }
                 WM_TIMER if msg.wParam == watch::TIMER => app.check_gateway(h),
-                WM_TIMER => {
-                    if IsWindowVisible(h) != 0 && IsIconic(h) == 0 {
+                WM_TIMER if msg.wParam == UI_TIMER => {
+                    if foreground(h) {
                         app.measure();
                         if app.c.auto_refresh
                             && app.last.elapsed() >= Duration::from_secs(6)
@@ -545,18 +565,30 @@ pub fn run() {
             }
             // A modal dialog or popup can consume READY in its nested message loop.
             // Also drain the channel when returning from an action or timer.
-            let full = app.receive(h) || msg.message != WM_TIMER || msg.wParam == watch::TIMER;
-            if full {
-                app.update();
-            } else {
-                VIEW.with_borrow_mut(|v| v.stats.clone_from(&app.stats));
+            let received = app.receive(h);
+            let full = received
+                || !matches!(msg.message, WM_TIMER | READY)
+                || (msg.wParam == watch::TIMER && msg.message == WM_TIMER);
+            // A transient "checking" label is useful in the window. Publish only
+            // the completed status to the shell, avoiding two writes per poll.
+            tray_dirty =
+                received || !matches!(msg.message, WM_TIMER | READY | UI_RESTORED | MENU | CLOSE);
+            if !foreground(h) {
+                continue;
             }
-            if IsWindowVisible(h) != 0 && IsIconic(h) == 0 {
-                if full {
-                    InvalidateRect(h, null(), 0);
-                } else {
-                    panel::invalidate(h, 20, 448, 154, 57);
+            if full {
+                let change = app.update();
+                // Interactive actions can also clear focus or a pressed button.
+                match (msg.message, change) {
+                    (READY | WM_TIMER | UI_RESTORED, panel::Repaint::None) => (),
+                    (READY | WM_TIMER, panel::Repaint::Ping) => panel::invalidate_ping(h),
+                    _ => {
+                        InvalidateRect(h, null(), 0);
+                    }
                 }
+            } else if VIEW.with_borrow(|v| v.stats != app.stats) {
+                VIEW.with_borrow_mut(|v| v.stats.clone_from(&app.stats));
+                panel::invalidate_stats(h);
             }
         }
         Shell_NotifyIconW(NIM_DELETE, &tray);
@@ -593,7 +625,7 @@ fn diagnose() {
             }
             Ok("5 tabs x 2 themes\nsmoke: DONE".to_owned())
         } else {
-            let state = win::read(&c)?;
+            let state = win::read(&c.adapter, c.show_all)?;
             // A report may be attached to a public issue. Do not dump paths,
             // interface identifiers, addresses, DNS servers or network names.
             Ok(format!(

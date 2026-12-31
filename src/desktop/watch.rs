@@ -61,7 +61,9 @@ pub(super) struct Watch {
     generation: u64,
     checking: bool,
     pub(super) last: Option<Check>,
-    automatic: bool,
+    automatic: Option<Mode>,
+    successes: u8,
+    retry_return: Option<Instant>,
     cooldown: Option<Instant>,
     pub(super) notice: Option<String>,
 }
@@ -71,7 +73,7 @@ impl Watch {
         self.generation += 1;
         self.checking = false;
         self.last = None;
-        self.cooldown = None;
+        self.successes = 0;
     }
 }
 
@@ -85,6 +87,8 @@ impl App {
         if IsUserAnAdmin() == 0 || SetTimer(h, TIMER, self.c.watch_seconds * 1000, None) == 0 {
             self.c.watch_guid.clear();
             self.c.watch_name.clear();
+            self.c.auto_return = false;
+            self.c.pending_return = None;
             alert(
                 h,
                 self.c.text(
@@ -109,11 +113,61 @@ impl App {
         let Some(profile) = self.c.profile(&guid) else {
             return;
         };
+        let returning = self.may_return();
+        let follow = self.c.follow(&guid);
         self.watch.checking = true;
         self.spawn(h, move || {
-            let (result, adapter) = failover::poll(&guid, profile);
+            let (result, adapter) = failover::poll(&guid, profile, returning, follow);
             Event::Checked(id, Instant::now(), result, adapter)
         });
+    }
+
+    fn may_return(&self) -> bool {
+        self.pending() && !self.watch.retry_return.is_some_and(|t| Instant::now() < t)
+    }
+
+    fn pending(&self) -> bool {
+        self.c.auto_return
+            && self.c.pending_return.as_ref().is_some_and(|r| {
+                r.guid == self.c.watch_guid && self.c.profile(&r.guid) == Some(r.profile)
+            })
+    }
+
+    fn set_pending(&mut self, active: bool) {
+        let next = if active && self.c.auto_return {
+            self.c
+                .profile(&self.c.watch_guid)
+                .map(|profile| crate::settings::PendingReturn {
+                    guid: self.c.watch_guid.clone(),
+                    profile,
+                })
+        } else {
+            None
+        };
+        self.watch.successes = 0;
+        if next == self.c.pending_return {
+            return;
+        }
+        self.c.pending_return = next;
+        if let Err(e) = self.c.save(&self.path) {
+            self.record(format!(
+                "{} · {e}",
+                self.c
+                    .text("切回状态未保存", "Could not save failback state")
+            ));
+        }
+    }
+
+    // A manual switch takes precedence, even when "Main" is selected again.
+    pub(super) fn manual_override(&mut self, guid: &str) -> std::io::Result<()> {
+        if guid == self.c.watch_guid && self.c.pending_return.is_some() {
+            let mut next = self.c.clone();
+            next.pending_return = None;
+            next.save(&self.path)?;
+            self.c = next;
+        }
+        self.watch.invalidate();
+        Ok(())
     }
 
     pub(super) fn checked(
@@ -122,71 +176,135 @@ impl App {
         time: Instant,
         check: Check,
         adapter: Option<Adapter>,
-    ) -> Option<(Adapter, Profile)> {
+    ) -> Option<(Adapter, Plan)> {
         if id != self.watch.generation || self.c.watch_guid.is_empty() || self.busy {
             return None;
         }
         self.watch.checking = false;
-        // Never commit an old result after a modal dialog or sleep.
         if time.elapsed() > Duration::from_secs(5) {
+            self.watch.successes = 0;
             return None;
         }
-        let tr = |z, e| self.c.text(z, e);
-        let changed = self.watch.last != Some(check);
-        match check {
+        let profile = self.c.profile(&self.c.watch_guid)?;
+        if check != Check::Recovery(true) {
+            self.watch.successes = 0;
+        }
+        if self.pending()
+            && adapter.as_ref().is_some_and(|a| {
+                a.up && a.guid == self.c.watch_guid
+                    && !failover::on_main(a, &self.c.watch_guid, profile)
+            })
+        {
+            self.set_pending(false);
+        }
+        let changed = self.watch.last.replace(check) != Some(check);
+        let english = self.c.english;
+        let tr = |z, e| if english { e } else { z };
+        let (a, mode, cause) = match check {
             Check::Fallback(reason) => {
-                let profile = self.c.profile(&self.c.watch_guid)?;
                 let a = adapter.filter(|a| failover::eligible(a, &self.c.watch_guid, profile))?;
                 let cause = match reason {
                     Fault::Gateway => tr("旁路网关无响应", "Gateway unreachable"),
                     Fault::Forwarding => tr("外网探测失败", "Internet probes failed"),
                     Fault::Dns => tr("旁路 DNS 无响应", "DNS unavailable"),
                 };
-                self.record(format!(
-                    "{} · {cause} · {} → {}",
-                    a.name, profile.alternate, profile.main
-                ));
-                self.invalidate_read();
-                self.busy = true;
-                self.watch.automatic = true;
-                self.watch.last = Some(check);
-                return Some((a, profile));
+                (a, Mode::Main, cause)
             }
-            Check::MainDown if changed => self.record(
-                tr(
-                    "主路由未通过检查，保留现有配置",
-                    "Main router unavailable. Keeping current settings.",
+            Check::Recovery(true) if self.may_return() => {
+                let Some(a) = adapter.filter(|a| failover::on_main(a, &self.c.watch_guid, profile))
+                else {
+                    self.watch.successes = 0;
+                    return None;
+                };
+                self.watch.successes += 1;
+                if self.watch.successes < failover::REQUIRED {
+                    return None;
+                }
+                self.watch.successes = 0;
+                (
+                    a,
+                    Mode::Alternate,
+                    tr("旁路网关连续 3 轮通过", "Alternate passed 3 checks"),
                 )
-                .into(),
-            ),
-            Check::Uncertain if changed => self.record(
-                tr(
-                    "无法完成探测，保留现有配置",
-                    "Probe unavailable. Keeping current settings.",
-                )
-                .into(),
-            ),
-            _ => (),
-        }
-        self.watch.last = Some(check);
-        None
+            }
+            _ => {
+                if changed {
+                    match check {
+                        Check::MainDown => self.record(
+                            tr(
+                                "主路由未通过检查，保留现有配置",
+                                "Main router unavailable. Keeping current settings.",
+                            )
+                            .into(),
+                        ),
+                        Check::Uncertain => self.record(
+                            tr(
+                                "无法完成探测，保留现有配置",
+                                "Probe unavailable. Keeping current settings.",
+                            )
+                            .into(),
+                        ),
+                        Check::Recovery(false) => self.record(
+                            tr(
+                                "旁路网关尚未恢复，继续使用主路由",
+                                "Waiting for alternate. Staying on main router.",
+                            )
+                            .into(),
+                        ),
+                        _ => (),
+                    }
+                }
+                return None;
+            }
+        };
+        let plan = Plan::new(mode, self.c.follow(&a.guid), Some(profile))?;
+        let Plan::Static { gateway, .. } = plan else {
+            return None;
+        };
+        self.record(format!(
+            "{} · {cause} · {} → {gateway}",
+            a.name,
+            a.gateway()?
+        ));
+        self.invalidate_read();
+        self.busy = true;
+        self.watch.automatic = Some(mode);
+        Some((a, plan))
     }
 
-    pub(super) fn finish_automatic(&mut self, success: bool, msg: &str) -> bool {
-        if !std::mem::take(&mut self.watch.automatic) {
+    pub(super) fn finish_automatic(&mut self, result: Result<(), Failure>, msg: &str) -> bool {
+        let Some(mode) = self.watch.automatic.take() else {
             return false;
-        }
-        let text = if success {
-            format!(
-                "{} · {}",
-                self.c.watch_name,
+        };
+        let returning = mode == Mode::Alternate;
+        let text = if result.is_ok() {
+            self.set_pending(!returning);
+            if returning {
+                self.watch.last = Some(Check::Healthy);
+            }
+            let action = if returning {
+                self.c
+                    .text("已自动切回旁路网关", "Switched back to alternate")
+            } else {
                 self.c.text("已自动回退至主路由", "Switched to main router")
-            )
+            };
+            format!("{} · {action}", self.c.watch_name)
         } else {
-            // A failed write must not create a rapid retry loop.
             self.watch.last = None;
-            self.watch.cooldown = Some(Instant::now() + Duration::from_secs(300));
-            format!("{} · {msg}", self.c.text("自动回退失败", "Failover failed"))
+            self.watch.successes = 0;
+            if returning {
+                // Even if the rollback was inconclusive, keep protecting the
+                // alternate. Only pause further attempts to return to it.
+                self.watch.retry_return = Some(Instant::now() + Duration::from_secs(300));
+            } else {
+                self.watch.cooldown = Some(Instant::now() + Duration::from_secs(300));
+            }
+            let label = if returning {
+                self.c.text("自动切回失败", "Failback failed")
+            } else {
+                self.c.text("自动回退失败", "Failover failed")
+            };
+            format!("{label} · {msg}")
         };
         self.record(text.clone());
         self.watch.notice = Some(text);
@@ -198,11 +316,17 @@ impl App {
         if self.c.watch_guid.is_empty() {
             return tr("未开启", "Off");
         }
-        if self.watch.automatic {
+        if self.watch.automatic == Some(Mode::Alternate) {
+            return tr("正在切回旁路网关", "Switching back");
+        }
+        if self.watch.automatic.is_some() {
             return tr("正在回退", "Switching");
         }
         if self.watch.cooldown.is_some_and(|t| Instant::now() < t) {
             return tr("回退失败，稍后重试", "Retry paused");
+        }
+        if self.pending() && self.watch.retry_return.is_some_and(|t| Instant::now() < t) {
+            return tr("切回暂停，稍后重试", "Failback paused");
         }
         if self.watch.checking {
             return tr("正在检测", "Checking");
@@ -211,6 +335,11 @@ impl App {
             None => tr("等待检测", "Waiting"),
             Some(Check::Healthy) => tr("连接正常", "Healthy"),
             Some(Check::Uncertain) => tr("检测未完成", "Inconclusive"),
+            Some(Check::Recovery(true)) if self.watch.successes == 2 => {
+                tr("旁路恢复检测 2/3", "Recovery 2/3")
+            }
+            Some(Check::Recovery(true)) => tr("旁路恢复检测 1/3", "Recovery 1/3"),
+            Some(Check::Recovery(false)) => tr("等待旁路恢复", "Waiting for recovery"),
             Some(Check::Standby) => tr("待命 · 等待旁路网关", "Standby · waiting for alternate"),
             Some(Check::MainDown) => tr("主路由不可用", "Backup unavailable"),
             Some(Check::Fallback(_)) => tr("已回退", "Switched"),
@@ -243,8 +372,8 @@ impl App {
                 return true;
             };
             let msg=format!("{}   ·   #{}\n{}/{}    {} → {}\n\n{}",a.name,a.index,profile.address,profile.prefix,profile.alternate,profile.main,
-                tr("仅保护这张网卡。连续检测失败且主路由可用时，将自动切换网关和 DNS，不会自动切回。\n\n请用当前账户授权。可在「偏好设置」选择「管理员启动」，以后登录无需再次确认。是否开启？",
-                   "Protect only this adapter. After repeated failures, switch the gateway and DNS to the available main router. No automatic switch back.\n\nApprove with your own account. Choose Administrator in Preferences to skip prompts at sign-in. Enable failover?"));
+                tr("仅保护这张网卡。连续检测失败且主路由可用时，将自动切换网关和 DNS，默认不自动切回，可另行开启。\n\n请用当前账户授权。可在「偏好设置」选择「管理员启动」，以后登录无需再次确认。是否开启？",
+                   "Protect only this adapter. After repeated failures, switch the gateway and DNS to the available main router. Automatic return is optional.\n\nApprove with your own account. Choose Administrator in Preferences to skip prompts at sign-in. Enable failover?"));
             if MessageBoxW(
                 h,
                 wide(&msg).as_ptr(),
@@ -288,6 +417,8 @@ impl App {
             }
             next.watch_guid.clear();
             next.watch_name.clear();
+            next.auto_return = false;
+            next.pending_return = None;
         }
         if let Err(e) = next.save(&self.path) {
             alert(h, &e.to_string());
@@ -336,6 +467,42 @@ pub(super) unsafe fn notify(tray: &NOTIFYICONDATAW, msg: &str) {
 mod tests {
     use super::*;
 
+    // Exercise the real worker, adapter enumeration and result channel in a
+    // tight loop. The impossible GUID cannot match a Windows network adapter.
+    #[test]
+    #[ignore = "manual standby soak test, 1000 Windows adapter enumerations"]
+    fn standby_soak() {
+        let mut c = Settings::default();
+        c.watch_guid = "__NO_SUCH_CARD__".into();
+        c.profiles.insert(c.watch_guid.clone(), EXAMPLE);
+        let mut app = App::new(c, PathBuf::new());
+        for n in 1..=1000 {
+            app.check_gateway(null_mut());
+            assert!(app.watch.checking);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !unsafe { app.receive(null_mut()) } {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(app.watch.last, Some(Check::Standby));
+            assert!(!app.watch.checking && !app.busy && app.log.is_empty());
+            if n % 50 == 0 {
+                // Allow the last worker to finish posting its notification.
+                std::thread::sleep(Duration::from_millis(20));
+                let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
+                let ok = unsafe {
+                    K32GetProcessMemoryInfo(
+                        GetCurrentProcess(),
+                        &mut counters,
+                        size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                    )
+                };
+                assert_ne!(ok, 0);
+                println!("standby,{n},{}", counters.WorkingSetSize);
+            }
+        }
+    }
+
     #[test]
     fn only_fresh_bound_failures_start_a_single_automatic_write() {
         let mut c = Settings::default();
@@ -363,11 +530,179 @@ mod tests {
         assert!(!app.busy);
         let candidate = app.checked(1, now, failure, Some(a.clone())).unwrap();
         assert_eq!(candidate.0.guid, "wired");
-        assert!(app.busy && app.watch.automatic);
+        assert!(app.busy && app.watch.automatic.is_some());
         assert!(app.checked(1, now, failure, Some(a)).is_none());
-        assert!(app.finish_automatic(false, "test error"));
+        assert!(app.finish_automatic(Err(Failure::Changed), "test error"));
         assert!(app.watch.cooldown.unwrap() > now);
         assert!(app.watch.notice.as_ref().unwrap().contains("test error"));
-        assert!(!app.finish_automatic(true, ""));
+        assert!(!app.finish_automatic(Ok(()), ""));
+    }
+    fn setup(name: &str) -> (App, Adapter, Adapter) {
+        let mut c = Settings::default();
+        c.auto_return = true;
+        c.watch_guid = "wired".into();
+        c.profiles.insert("wired".into(), EXAMPLE);
+        let dir =
+            std::env::temp_dir().join(format!("gateway-return-{}-{name}", std::process::id()));
+        let app = App::new(c, dir.join("settings.json"));
+        let alt = Adapter {
+            guid: "wired".into(),
+            index: 7,
+            up: true,
+            addresses: vec![(STATIC_IP, PREFIX)],
+            gateways: vec![GW_ALT],
+            dns: vec![GW_MAIN],
+            automatic_dns: Some(false),
+            ..Default::default()
+        };
+        let main = Adapter {
+            gateways: vec![GW_MAIN],
+            ..alt.clone()
+        };
+        (app, alt, main)
+    }
+    fn step(app: &mut App, a: &Adapter, check: Check) -> Option<Plan> {
+        app.checked(app.watch.generation, Instant::now(), check, Some(a.clone()))
+            .map(|(_, p)| p)
+    }
+    fn complete(app: &mut App, result: Result<(), Failure>) {
+        assert!(app.busy);
+        app.busy = false;
+        assert!(app.finish_automatic(result, "mock"));
+    }
+    fn cleanup(app: App) {
+        if app.path.exists() {
+            std::fs::remove_file(&app.path).unwrap();
+            std::fs::remove_dir(app.path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_verified_automatic_failover_arms_return() {
+        let (mut app, alt, main) = setup("armed");
+        let outage = Check::Fallback(Fault::Forwarding);
+        for _ in 0..4 {
+            assert_eq!(step(&mut app, &main, Check::Recovery(true)), None);
+        }
+        app.c.auto_return = false;
+        assert!(step(&mut app, &alt, outage).is_some());
+        complete(&mut app, Ok(()));
+        assert!(!app.pending());
+        app.c.auto_return = true;
+        assert!(step(&mut app, &alt, outage).is_some());
+        complete(&mut app, Err(Failure::Unverified));
+        assert!(!app.pending());
+        cleanup(app);
+    }
+
+    #[test]
+    fn full_cycle_requires_consecutive_checks_after_restart_and_restores_dns_policy() {
+        for follow in [false, true] {
+            let (mut app, alt, main) = setup("cycle");
+            app.c.dns_by_adapter.insert("wired".into(), follow);
+            let backup = step(&mut app, &alt, Check::Fallback(Fault::Gateway));
+            assert_eq!(backup, Plan::new(Mode::Main, false, Some(EXAMPLE)));
+            complete(&mut app, Ok(()));
+            assert!(app.pending());
+            let ok = Check::Recovery(true);
+            assert_eq!(step(&mut app, &main, ok), None);
+            let saved = Settings::load(&app.path, false).unwrap();
+            let mut app = App::new(saved, app.path);
+            for interruption in [Check::Recovery(false), Check::Uncertain, Check::Standby] {
+                assert_eq!(step(&mut app, &main, ok), None);
+                assert_eq!(step(&mut app, &main, ok), None);
+                assert_eq!(step(&mut app, &main, interruption), None);
+            }
+            assert_eq!(step(&mut app, &main, ok), None);
+            assert!(app
+                .checked(
+                    0,
+                    Instant::now() - Duration::from_secs(9),
+                    ok,
+                    Some(main.clone())
+                )
+                .is_none());
+            assert_eq!(step(&mut app, &main, ok), None);
+            assert_eq!(step(&mut app, &main, ok), None);
+            assert_eq!(
+                step(&mut app, &main, ok),
+                Plan::new(Mode::Alternate, follow, Some(EXAMPLE))
+            );
+            assert_eq!(step(&mut app, &main, ok), None);
+            complete(&mut app, Ok(()));
+            assert!(!app.pending());
+            assert!(Settings::load(&app.path, false)
+                .unwrap()
+                .pending_return
+                .is_none());
+            cleanup(app);
+        }
+    }
+
+    #[test]
+    fn manual_and_external_changes_cancel_return_even_with_a_queued_result() {
+        let (mut app, _, main) = setup("manual");
+        app.set_pending(true);
+        assert!(app.may_return());
+        app.manual_override("other").unwrap();
+        assert!(app.may_return());
+        let old = app.watch.generation;
+        for _ in 0..2 {
+            assert_eq!(step(&mut app, &main, Check::Recovery(true)), None);
+        }
+        app.manual_override("wired").unwrap();
+        assert!(app
+            .checked(
+                old,
+                Instant::now(),
+                Check::Recovery(true),
+                Some(main.clone())
+            )
+            .is_none());
+        assert!(!app.pending());
+        assert!(Settings::load(&app.path, false)
+            .unwrap()
+            .pending_return
+            .is_none());
+        for changed in [
+            Adapter {
+                dhcp: true,
+                ..main.clone()
+            },
+            Adapter {
+                automatic_dns: Some(true),
+                ..main.clone()
+            },
+            Adapter {
+                gateways: vec![GW_MAIN, GW_ALT],
+                ..main.clone()
+            },
+            Adapter {
+                dns: vec![GW_ALT],
+                ..main.clone()
+            },
+        ] {
+            app.set_pending(true);
+            assert!(step(&mut app, &changed, Check::Standby).is_none());
+            assert!(!app.pending());
+        }
+        cleanup(app);
+    }
+
+    #[test]
+    fn failed_return_backs_off_without_disabling_emergency_failover() {
+        let (mut app, alt, main) = setup("cooldown");
+        app.set_pending(true);
+        for _ in 0..3 {
+            step(&mut app, &main, Check::Recovery(true));
+        }
+        complete(&mut app, Err(Failure::RolledBack));
+        assert!(app.pending() && !app.may_return());
+        assert!(app.watch.cooldown.is_none());
+        for _ in 0..3 {
+            assert_eq!(step(&mut app, &main, Check::Recovery(true)), None);
+        }
+        assert!(step(&mut app, &alt, Check::Fallback(Fault::Gateway)).is_some());
+        cleanup(app);
     }
 }

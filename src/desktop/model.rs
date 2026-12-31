@@ -14,7 +14,85 @@ fn clock() -> String {
         format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
     }
 }
+impl Probe {
+    pub(super) fn label(self, english: bool) -> String {
+        match self {
+            Probe::Skipped => "—".into(),
+            Probe::NoReply => if english { "No reply" } else { "无响应" }.into(),
+            Probe::Reply(0) => "< 1 ms".into(),
+            Probe::Reply(ms) => format!("{ms} ms"),
+        }
+    }
+}
+fn ping_summary(history: &PingHistory, index: usize, english: bool) -> String {
+    let (mut replies, mut missed, mut sum, mut peak) = (0u64, 0u64, 0u64, 0);
+    for pair in history {
+        match pair[index] {
+            Probe::Reply(ms) => {
+                replies += 1;
+                sum += u64::from(ms);
+                peak = peak.max(ms);
+            }
+            Probe::NoReply => missed += 1,
+            Probe::Skipped => (),
+        }
+    }
+    let total = replies + missed;
+    if total == 0 {
+        return "—".into();
+    }
+    let misses = if english {
+        format!("Missed {missed}/{total}")
+    } else {
+        format!("无响应 {missed}/{total}")
+    };
+    if replies == 0 {
+        return misses;
+    }
+    let mean = Probe::Reply(((sum + replies / 2) / replies) as u32).label(english);
+    let peak = Probe::Reply(peak).label(english);
+    if english {
+        format!("Avg {mean}   ·   Max {peak}   ·   {misses}")
+    } else {
+        format!("平均 {mean}   ·   最高 {peak}   ·   {misses}")
+    }
+}
+
 impl App {
+    pub(super) fn tray_tip(&self) -> String {
+        let c = &self.c;
+        let mut tip = format!("Gateway Switch · {}", self.title());
+        let name_at = tip.len();
+        if !self.ping_at.is_empty() {
+            tip.push_str(&format!(
+                "\n{} {} · {} {} · {} {}",
+                c.text("上次 Ping", "Last ping"),
+                self.ping_at,
+                c.text("网关", "Gateway"),
+                self.snapshot.gateway.label(c.english),
+                c.text("外网", "Internet"),
+                self.snapshot.internet.label(c.english)
+            ));
+        }
+        if !c.watch_guid.is_empty() {
+            tip.push_str(&format!(
+                "\n{} · {}",
+                c.text("自动回退", "Failover"),
+                self.watch_status()
+            ));
+        }
+        // Fit the adapter name on the first line without truncating the
+        // measured values or splitting a UTF-16 surrogate pair in szTip.
+        if let Some(a) = self.current() {
+            let extra = format!(" · {}", a.name);
+            let space = 127usize.saturating_sub(tip.encode_utf16().count());
+            if extra.encode_utf16().count() <= space {
+                tip.insert_str(name_at, &extra);
+            }
+        }
+        tip
+    }
+
     pub(super) fn new(c: Settings, path: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
@@ -26,6 +104,8 @@ impl App {
             sample: (Instant::now(), 0),
             stats: String::new(),
             snapshot: Snapshot::default(),
+            ping_at: String::new(),
+            history: PingHistory::default(),
             generation: 0,
             reading: false,
             busy: false,
@@ -60,7 +140,7 @@ impl App {
         }
     }
     pub(super) fn record(&mut self, s: String) {
-        if self.log.len() >= 100 {
+        if self.log.len() >= 12 {
             self.log.remove(0);
         }
         self.log.push(format!("{}    {s}", clock()));
@@ -85,35 +165,63 @@ impl App {
         self.reading = true;
         self.generation += 1;
         let id = self.generation;
-        let c = self.c.clone();
-        self.spawn(h, move || Event::Read(id, win::read(&c)));
+        self.last = Instant::now();
+        let adapter = self.c.adapter.clone();
+        let all = self.c.show_all;
+        self.spawn(h, move || {
+            Event::Read(id, win::read(&adapter, all), clock())
+        });
     }
     pub(super) fn invalidate_read(&mut self) {
         self.generation += 1;
         self.reading = false;
+        self.ping_at.clear();
+        self.history = PingHistory::default();
         self.snapshot.gateway = Probe::Skipped;
         self.snapshot.internet = Probe::Skipped;
+    }
+    fn accept_snapshot(&mut self, snapshot: Snapshot, time: String) {
+        let previous = self.current();
+        let next = select(&snapshot.list, &self.c.adapter, self.c.show_all);
+        let same_path = previous.zip(next).is_some_and(|(a, b)| {
+            a.guid == b.guid && a.index == b.index && a.ip() == b.ip() && a.gateway() == b.gateway()
+        });
+        let sampled = !matches!(
+            (snapshot.gateway, snapshot.internet),
+            (Probe::Skipped, Probe::Skipped)
+        );
+        if !same_path || !sampled {
+            self.history = PingHistory::default();
+        }
+        if sampled {
+            self.history.rotate_left(1);
+            self.history[HISTORY_LEN - 1] = [snapshot.gateway, snapshot.internet];
+            self.ping_at = time;
+        } else {
+            self.ping_at.clear();
+        }
+        self.snapshot = snapshot;
     }
     pub(super) unsafe fn receive(&mut self, h: HWND) -> bool {
         let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
-                Event::Read(id, result) => {
+                Event::Read(id, result, time) => {
                     if id != self.generation {
                         continue;
                     }
                     changed = true;
                     self.reading = false;
-                    self.last = Instant::now();
                     self.failed = result.is_err();
-                    self.snapshot = result.unwrap_or_else(|e| {
+                    let snapshot = result.unwrap_or_else(|e| {
                         self.record(e.to_string());
                         Snapshot::default()
                     });
+                    self.accept_snapshot(snapshot, time);
                 }
                 Event::Checked(id, time, result, adapter) => {
-                    if let Some((a, profile)) = self.checked(id, time, result, adapter) {
-                        self.spawn(h, move || Event::Applied(apply::fallback(&a, profile)));
+                    if let Some((a, plan)) = self.checked(id, time, result, adapter) {
+                        self.spawn(h, move || Event::Applied(apply::automatic(&a, plan)));
                     }
                     changed = true;
                 }
@@ -123,11 +231,15 @@ impl App {
                     let tr = |z, e| self.c.text(z, e);
                     let msg = match result {
                         Ok(()) => tr("已应用并回读确认", "Applied and verified"),
+                        Err(Failure::RolledBack) => tr(
+                            "旁路验证未通过，已退回主路由",
+                            "Alternate verification failed. Restored main router.",
+                        ),
                         Err(Failure::Denied) => tr(
                             "未获得管理员权限，未执行切换",
                             "Administrator approval was not granted.",
                         ),
-                        Err(Failure::Changed) => tr(
+                        Err(Failure::Changed | Failure::ChangedAfterAddress) => tr(
                             "网卡已变化，已停止。请检查地址和 DNS。",
                             "Adapter changed. Check address and DNS.",
                         ),
@@ -152,7 +264,7 @@ impl App {
                             "Could not complete elevation. Check the current settings.",
                         ),
                     };
-                    let automatic = self.finish_automatic(result.is_ok(), msg);
+                    let automatic = self.finish_automatic(result, msg);
                     if !automatic {
                         self.record(msg.into());
                     }
@@ -167,32 +279,18 @@ impl App {
         }
         changed
     }
-    pub(super) fn update(&self) {
+    pub(super) fn update(&self) -> panel::Repaint {
         let c = &self.c;
         let tr = |z, e| c.text(z, e);
         let a = self.current();
         let profile = a.and_then(|a| c.profile(&a.guid));
         let follow = a.is_some_and(|a| c.follow(&a.guid));
         let gw = ip(a.and_then(Adapter::gateway));
-        let dns = a
-            .map(|a| {
-                a.dns
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "—".into());
-        let probe = |p| match p {
-            Probe::Skipped => "—".to_string(),
-            Probe::NoReply => tr("无响应", "No reply").to_string(),
-            Probe::Reply(0) => "< 1 ms".to_string(),
-            Probe::Reply(ms) => format!("{ms} ms"),
-        };
-        let mut rows = vec![];
+        let mut rows = Vec::with_capacity(5);
         let mut row = |id, label: &str, value: String| rows.push((id, label.to_owned(), value));
-        let warning = matches!(self.snapshot.gateway, Probe::NoReply);
+        let gateway_timeout = matches!(self.snapshot.gateway, Probe::NoReply);
+        let internet_timeout = matches!(self.snapshot.internet, Probe::NoReply);
+        let warning = gateway_timeout || internet_timeout;
         let mut hint = String::new();
         let auto = tr("自动选择", "Automatic");
         match self.tab {
@@ -214,6 +312,13 @@ impl App {
                         )
                     },
                 );
+                if a.is_some_and(|a| !c.watch_guid.is_empty() && a.guid == c.watch_guid) {
+                    hint = format!(
+                        "{}   ·   {}",
+                        tr("自动回退", "Failover"),
+                        self.watch_status()
+                    );
+                }
                 row(
                     10,
                     tr("网络适配器", "Adapter"),
@@ -243,6 +348,16 @@ impl App {
                 row(14, tr("自动获取", "Automatic"), "DHCP".into());
             }
             1 => {
+                let dns = a
+                    .map(|a| {
+                        a.dns
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "—".into());
                 hint = a.map_or(String::new(), |a| a.desc.clone());
                 row(
                     0,
@@ -289,7 +404,7 @@ impl App {
                     50,
                     tr("故障自动回退", "Automatic failover"),
                     if on {
-                        tr("托盘中持续监测", "Active in tray")
+                        tr("连续 3 次失败后回退", "3 failures to switch")
                     } else {
                         tr("开启时需管理员权限", "Requires administrator")
                     }
@@ -317,9 +432,14 @@ impl App {
                     },
                 );
                 row(
-                    0,
-                    tr("触发条件", "Trigger"),
-                    tr("旁路网关连续 3 次检测失败", "3 failed checks on alternate").into(),
+                    52,
+                    tr("恢复后自动切回", "Automatic failback"),
+                    if on {
+                        tr("连续 3 轮通过后切回", "3 healthy checks to return")
+                    } else {
+                        tr("请先开启自动回退", "Enable failover first")
+                    }
+                    .into(),
                 );
                 row(
                     0,
@@ -336,21 +456,30 @@ impl App {
                 );
             }
             _ => {
-                hint = "ICMP   ·   IPv4".into();
+                hint = format!(
+                    "Ping   ·   {} {HISTORY_LEN} {}",
+                    tr("最近", "Last"),
+                    tr("次探测", "checks")
+                );
                 row(
                     0,
-                    tr("网关延迟", "Gateway latency"),
-                    probe(self.snapshot.gateway),
+                    &format!("{}  {gw}", tr("网关", "Gateway")),
+                    ping_summary(&self.history, 0, c.english),
                 );
                 row(
                     0,
                     &format!("{}  {PING_TARGET}", tr("外网", "Internet")),
-                    probe(self.snapshot.internet),
+                    ping_summary(&self.history, 1, c.english),
                 );
                 row(
                     42,
                     tr("自动刷新", "Auto refresh"),
-                    tr("每 6 秒", "Every 6 seconds").into(),
+                    if c.auto_refresh {
+                        tr("每 6 秒", "Every 6 seconds")
+                    } else {
+                        tr("手动刷新 · F5", "Manual · F5")
+                    }
+                    .into(),
                 );
                 row(
                     43,
@@ -364,18 +493,19 @@ impl App {
                 );
             }
         }
-        VIEW.with_borrow_mut(|v| {
-            v.english = c.english;
-            v.dark = c.dark;
-            v.tab = self.tab;
-            v.active = a.is_some_and(|a| a.up && a.ip().is_some()) && !warning;
-            v.title = if warning && !self.busy {
-                format!(
-                    "{}   ·   {}",
-                    a.map_or("", |a| a.name.as_str()),
-                    tr("网关未响应", "No gateway reply")
-                )
-            } else if let Some(a) = a {
+        VIEW.with_borrow_mut(|current| {
+            let mut v = panel::View {
+                english: c.english,
+                dark: c.dark,
+                tab: self.tab,
+                pings: [self.snapshot.gateway, self.snapshot.internet],
+                focus: current.focus,
+                hover: current.hover,
+                pressed: current.pressed,
+                ..Default::default()
+            };
+            v.active = a.is_some_and(|a| a.up && a.ip().is_some()) && !self.busy;
+            v.title = if let Some(a) = a {
                 format!(
                     "{}   ·   {}",
                     a.name,
@@ -388,26 +518,25 @@ impl App {
             } else {
                 tr("网络适配器", "Network adapter").into()
             };
-            v.detail = self.title().into();
-            v.signal = if let Some(a) = a {
-                format!(
-                    "IPv4  {}    ·    {}  {gw}",
-                    ip(a.ip()),
-                    tr("网关", "Gateway")
-                )
-            } else if self.failed {
-                tr("请查看诊断日志", "Check the activity log").into()
-            } else if c.adapter.is_empty() {
-                auto.into()
+            v.updated = if !c.auto_refresh && !self.ping_at.is_empty() {
+                format!("{} {}", tr("上次更新", "Updated"), self.ping_at)
             } else {
-                tr(
-                    "请重新连接或选择其他网卡",
-                    "Reconnect or choose another adapter",
-                )
-                .into()
+                String::new()
             };
+            v.detail = self.title().into();
+            v.addresses = [ip(a.and_then(Adapter::ip)), gw.clone()];
+            if a.is_none() {
+                v.title = if self.failed {
+                    tr("请查看诊断日志", "Check the activity log")
+                } else if c.adapter.is_empty() {
+                    auto
+                } else {
+                    tr("请重新连接或更换网卡", "Reconnect or change adapter")
+                }
+                .into();
+            }
             // The active mode describes Windows now. A saved DNS preference
-            // only changes the plan for the next explicit switch.
+            // applies on the next manual switch or automatic return.
             v.selected = modes()
                 .into_iter()
                 .find(|(_, mode)| a.and_then(|a| a.mode(profile)) == Some(*mode))
@@ -439,7 +568,15 @@ impl App {
                         Some(failover::Check::MainDown | failover::Check::Uncertain)
                     ));
             if warning && self.tab == 3 {
-                v.hint = tr("网关未响应 ICMP", "No ICMP reply from gateway").into();
+                v.hint = match (gateway_timeout, internet_timeout) {
+                    (true, true) => tr("两项 Ping 均无响应", "Neither target replied to ping"),
+                    (true, false) => tr("网关未响应 ICMP", "No ICMP reply from gateway"),
+                    _ => tr(
+                        "外网探测地址未响应 ICMP",
+                        "No ICMP reply from internet target",
+                    ),
+                }
+                .into();
             }
             v.checked = [
                 (11, follow),
@@ -449,6 +586,7 @@ impl App {
                 (33, c.dark),
                 (42, c.auto_refresh),
                 (50, !c.watch_guid.is_empty()),
+                (52, c.auto_return),
             ]
             .into_iter()
             .filter_map(|(id, on)| on.then_some(id))
@@ -457,7 +595,8 @@ impl App {
             v.stats.clone_from(&self.stats);
             v.busy = self.busy;
             v.available = a.is_some();
-        });
+            current.replace(v)
+        })
     }
     unsafe fn choose(&self, h: HWND) -> Option<String> {
         let mut choices = vec![(
@@ -560,7 +699,19 @@ impl App {
             return;
         }
         self.invalidate_read();
-        self.watch.invalidate();
+        if let Err(e) = self.manual_override(&a.guid) {
+            alert(
+                h,
+                &format!(
+                    "{}\n{e}",
+                    self.c.text(
+                        "无法取消待切回状态，已停止操作。",
+                        "Cannot cancel pending failback. Switch stopped."
+                    )
+                ),
+            );
+            return;
+        }
         self.busy = true;
         self.record(format!("{target}    {}", summary.replace('\n', "   ")));
         self.spawn(h, move || Event::Applied(apply::request(&a, plan)));
@@ -570,9 +721,6 @@ impl App {
         if !action_enabled(id, self.busy, self.current().is_some()) {
             return true;
         }
-        let mut next = self.c.clone();
-        let english = self.c.english;
-        let tr = |z, e| if english { e } else { z };
         match id {
             1..=4 => {
                 self.tab = id - 1;
@@ -583,6 +731,43 @@ impl App {
             7 => self.tab = watch::TAB,
             8 => self.edit_profile(h),
             50 => return self.toggle_watch(h),
+            5 => self.refresh(h),
+            6 => return false,
+            12..=14 => self.switch(h, modes()[id - 12].1),
+            _ => return self.edit_setting_or_show_details(h, id),
+        }
+        true
+    }
+
+    unsafe fn edit_setting_or_show_details(&mut self, h: HWND, id: usize) -> bool {
+        let mut next = self.c.clone();
+        let english = self.c.english;
+        let tr = |z, e| if english { e } else { z };
+        match id {
+            52 => {
+                if next.watch_guid.is_empty() {
+                    alert(
+                        h,
+                        tr("请先开启故障自动回退。", "Enable automatic failover first."),
+                    );
+                    return true;
+                }
+                if !next.auto_return {
+                    let msg=tr("只在本程序自动回退后生效。连续 3 轮经旁路网关联网成功后，按保存的 DNS 策略切回。手动切换会取消本次切回。\n\n检测时会为单个公网探测地址短暂添加系统路由。切换可能中断现有连接。是否开启？",
+                        "After automatic failover only, return after 3 successful checks through the alternate using your saved DNS policy. A manual switch cancels the pending return.\n\nChecks briefly add a system route for a single probe address. Switching may interrupt connections. Enable failback?");
+                    if MessageBoxW(
+                        h,
+                        wide(msg).as_ptr(),
+                        wide("Gateway Switch").as_ptr(),
+                        MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
+                    ) != IDYES
+                    {
+                        return true;
+                    }
+                }
+                next.auto_return = !next.auto_return;
+                next.pending_return = None;
+            }
             51 => {
                 let options = failover::INTERVALS
                     .into_iter()
@@ -597,8 +782,6 @@ impl App {
                 }
                 next.watch_seconds = seconds;
             }
-            5 => self.refresh(h),
-            6 => return false,
             10 => {
                 let Some(guid) = self.choose(h) else {
                     return true;
@@ -611,7 +794,6 @@ impl App {
                         .insert(a.guid.clone(), !self.c.follow(&a.guid));
                 }
             }
-            12..=14 => self.switch(h, modes()[id - 12].1),
             24 => next.show_all = !next.show_all,
             30 => {
                 let watching = !self.c.watch_guid.is_empty();
@@ -723,12 +905,12 @@ impl App {
                 if self.log.is_empty() {
                     alert(h, tr("本次运行暂无操作", "No activity this session"))
                 } else {
-                    alert(h, &self.log[self.log.len().saturating_sub(12)..].join("\n"))
+                    alert(h, &self.log.join("\n"))
                 }
             }
             _ => (),
         }
-        if matches!(id, 10 | 11 | 24 | 31..=34 | 42 | 51) {
+        if matches!(id, 10 | 11 | 24 | 31..=34 | 42 | 51 | 52) {
             if let Err(e) = next.save(&self.path) {
                 alert(
                     h,
@@ -737,7 +919,7 @@ impl App {
                 return true;
             }
             self.c = next;
-            if id == 51 {
+            if matches!(id, 51 | 52) || (id == 11 && !self.c.watch_guid.is_empty()) {
                 self.schedule(h);
             }
             if id == 33 {
@@ -789,14 +971,120 @@ mod tests {
         VIEW.with_borrow(|v| assert_eq!((v.selected, v.pending), (Some(14), None)));
     }
 
+    fn sample(guid: &str, gateway: std::net::Ipv4Addr, net: Probe) -> Snapshot {
+        Snapshot {
+            list: vec![Adapter {
+                guid: guid.into(),
+                name: "LAN".into(),
+                index: 1,
+                up: true,
+                addresses: vec![(STATIC_IP, PREFIX)],
+                gateways: vec![gateway],
+                ..Default::default()
+            }],
+            gateway: Probe::Reply(0),
+            internet: net,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn ping_matches_across_tabs_and_tray_and_clears_when_switching() {
+        let mut app = App::new(Settings::default(), PathBuf::new());
+        app.accept_snapshot(sample("a", GW_ALT, Probe::NoReply), "12:34:56".into());
+        for tab in 0..5 {
+            app.tab = tab;
+            app.update();
+            VIEW.with_borrow(|v| {
+                assert!(v.active);
+                let [gw, net] = v.pings;
+                assert_eq!(gw.label(false), "< 1 ms");
+                assert_eq!(net.label(false), "无响应");
+                if tab == 3 {
+                    assert!(v.warning);
+                    assert!(v.rows[0].2.contains("平均 < 1 ms"));
+                    assert_eq!(v.rows[1].2, "无响应 1/1");
+                }
+            });
+        }
+        assert!(app.tray_tip().contains("12:34:56"));
+        assert!(app.tray_tip().contains("外网 无响应"));
+        app.c.english = true;
+        app.c.auto_refresh = false;
+        app.update();
+        VIEW.with_borrow(|v| assert_eq!(v.updated, "Updated 12:34:56"));
+        app.c.auto_refresh = true;
+        app.update();
+        VIEW.with_borrow(|v| assert!(v.updated.is_empty()));
+        assert!(app.tray_tip().contains("Internet No reply"));
+        app.invalidate_read();
+        assert!(!app.tray_tip().contains("Ping"));
+        assert_eq!(app.history[HISTORY_LEN - 1][0].label(true), "—");
+    }
+    #[test]
+    fn log_keeps_only_the_entries_shown_in_activity() {
+        let mut app = App::new(Settings::default(), PathBuf::new());
+        for n in 0..1000 {
+            app.record(format!("entry {n}"));
+        }
+        assert_eq!(app.log.len(), 12);
+        assert!(app.log[0].ends_with("entry 988"));
+        assert!(app.log[11].ends_with("entry 999"));
+    }
+    #[test]
+    fn summary_uses_only_replies_for_latency_and_only_attempts_for_misses() {
+        let mut history = [[Probe::Skipped; 2]; HISTORY_LEN];
+        assert_eq!(ping_summary(&history, 0, true), "—");
+        history[0] = [Probe::Reply(0), Probe::NoReply];
+        history[1][0] = Probe::NoReply;
+        history[2][0] = Probe::Reply(5);
+        assert_eq!(
+            ping_summary(&history, 0, true),
+            "Avg 3 ms   ·   Max 5 ms   ·   Missed 1/3"
+        );
+        assert_eq!(ping_summary(&history, 1, false), "无响应 1/1");
+    }
+    #[test]
+    fn ping_history_is_bounded_and_tracks_only_the_current_path() {
+        let mut app = App::new(Settings::default(), PathBuf::new());
+        for ms in 1..=20 {
+            app.accept_snapshot(sample("a", GW_ALT, Probe::Reply(ms)), "12:00:00".into());
+        }
+        assert!(matches!(app.history[0][1], Probe::Reply(5)));
+        assert!(matches!(app.history[HISTORY_LEN - 1][1], Probe::Reply(20)));
+        for (guid, gw) in [("a", GW_MAIN), ("b", GW_MAIN)] {
+            app.accept_snapshot(sample(guid, gw, Probe::Reply(1)), "12:00:01".into());
+            assert!(matches!(app.history[HISTORY_LEN - 2][1], Probe::Skipped));
+            assert!(matches!(app.history[HISTORY_LEN - 1][1], Probe::Reply(1)));
+        }
+        app.accept_snapshot(Snapshot::default(), "12:00:02".into());
+        assert!(app.ping_at.is_empty());
+        assert!(matches!(app.history[HISTORY_LEN - 1][1], Probe::Skipped));
+    }
+
+    #[test]
+    fn return_control_shows_saved_choice_and_locks_during_writes() {
+        let mut app = App::new(Settings::default(), PathBuf::new());
+        app.tab = watch::TAB;
+        app.c.watch_guid = "lan".into();
+        app.c.auto_return = true;
+        app.update();
+        assert_eq!(panel::hit(731, 398), 52);
+        VIEW.with_borrow(|v| assert!(v.checked.contains(&52)));
+        app.busy = true;
+        app.update();
+        assert_eq!(panel::hit(731, 398), 0);
+        assert!(unsafe { app.act(null_mut(), 52) });
+        assert!(app.c.auto_return);
+    }
+
     #[test]
     fn exit_and_refresh_are_disabled_while_applying() {
         let mut app = App::new(Settings::default(), PathBuf::new());
         for busy in [true, false] {
             app.busy = busy;
             app.update();
-            assert_eq!(panel::hit(70, 544), if busy { 0 } else { 6 });
-            assert_eq!(panel::hit(275, 165), if busy { 0 } else { 5 });
+            assert_eq!(panel::hit(70, 472), if busy { 0 } else { 6 });
+            assert_eq!(panel::hit(721, 38), if busy { 0 } else { 5 });
             assert_eq!(action_enabled(6, busy, false), !busy);
             assert_eq!(unsafe { app.act(null_mut(), 6) }, busy);
         }
@@ -815,9 +1103,11 @@ mod tests {
             ..Default::default()
         };
         app.tx
-            .send(Event::Read(2, Ok(snapshot("current"))))
+            .send(Event::Read(2, Ok(snapshot("current")), "12:00:01".into()))
             .unwrap();
-        app.tx.send(Event::Read(1, Ok(snapshot("old")))).unwrap();
+        app.tx
+            .send(Event::Read(1, Ok(snapshot("old")), "12:00:00".into()))
+            .unwrap();
         assert!(unsafe { app.receive(null_mut()) });
         assert_eq!(app.current().unwrap().name, "current");
         assert!(!app.reading);

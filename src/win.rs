@@ -1,4 +1,4 @@
-use crate::{settings::Settings, state::*};
+use crate::state::*;
 use std::{
     ffi::CStr,
     io,
@@ -47,6 +47,16 @@ unsafe fn ipv4(s: SOCKET_ADDRESS) -> Option<Ip> {
 }
 
 pub fn adapters() -> io::Result<Vec<Adapter>> {
+    enumerate(None)
+}
+
+// Filter before decoding names and addresses or querying per-interface DNS.
+// Full scans are still required for conflict checks and recovery routes.
+pub fn watched_adapter(guid: &str) -> io::Result<Option<Adapter>> {
+    Ok(enumerate(Some(guid))?.pop())
+}
+
+fn enumerate(only: Option<&str>) -> io::Result<Vec<Adapter>> {
     let mut bytes = 15 * 1024;
     for _ in 0..4 {
         // GetAdaptersAddresses writes a linked list and all strings into this aligned buffer.
@@ -73,9 +83,11 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                 {
                     continue;
                 }
-                let guid = CStr::from_ptr(raw.AdapterName.cast())
-                    .to_string_lossy()
-                    .to_uppercase();
+                let id = CStr::from_ptr(raw.AdapterName.cast());
+                if only.is_some_and(|guid| !id.to_bytes().eq_ignore_ascii_case(guid.as_bytes())) {
+                    continue;
+                }
+                let guid = id.to_string_lossy().to_ascii_uppercase();
                 let mut a = Adapter {
                     index: raw.Anonymous1.Anonymous.IfIndex,
                     name: name(raw.FriendlyName),
@@ -111,15 +123,17 @@ pub fn adapters() -> io::Result<Vec<Adapter>> {
                     dns = d.Next;
                 }
                 list.push(a);
+                if only.is_some() {
+                    break;
+                }
             }
         }
-        list.sort_by_key(|a| (!a.up, a.noisy(), a.name.clone()));
         return Ok(list);
     }
     Err(io::Error::from_raw_os_error(ERROR_BUFFER_OVERFLOW as i32))
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub enum Probe {
     #[default]
     Skipped,
@@ -166,13 +180,15 @@ pub struct Snapshot {
     pub internet: Probe,
     pub outgoing: Option<Ip>,
 }
-pub fn read(c: &Settings) -> io::Result<Snapshot> {
-    let list = adapters()?;
+pub fn read(adapter: &str, show_all: bool) -> io::Result<Snapshot> {
+    let mut list = adapters()?;
+    // Presentation order matters only in the adapter picker.
+    list.sort_by(|a, b| (!a.up, a.noisy(), &a.name).cmp(&(!b.up, b.noisy(), &b.name)));
     let mut s = Snapshot {
         list,
         ..Default::default()
     };
-    if let Some(a) = select(&s.list, &c.adapter, c.show_all).filter(|a| a.up) {
+    if let Some(a) = select(&s.list, adapter, show_all).filter(|a| a.up) {
         if let Some(src) = a.ip() {
             if let Some(gw) = a.gateway() {
                 s.gateway = ping(src, gw)
@@ -189,4 +205,145 @@ pub fn read(c: &Settings) -> io::Result<Snapshot> {
         }
     }
     Ok(s)
+}
+
+// Binding a socket to the adapter's IP does not select the next hop. Add a
+// short-lived host route for the probe only; never change an existing entry.
+pub fn via_alternate(
+    index: u32,
+    profile: Profile,
+    target: Ip,
+    probe: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    use std::mem::zeroed;
+    use windows_sys::Win32::Networking::WinSock::{MIB_IPPROTO_NETMGMT, SOCKADDR_INET};
+    fn addr(ip: Ip) -> SOCKADDR_INET {
+        let mut address: SOCKADDR_INET = unsafe { zeroed() };
+        address.Ipv4.sin_family = AF_INET;
+        address.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(ip.octets());
+        address
+    }
+    let route_is = |source: Ip, gateway: Ip, mask: u32| unsafe {
+        let mut row: MIB_IPFORWARDROW = zeroed();
+        GetBestRoute(
+            u32::from_ne_bytes(target.octets()),
+            u32::from_ne_bytes(source.octets()),
+            &mut row,
+        ) == ERROR_SUCCESS
+            && row.dwForwardIfIndex == index
+            && row.dwForwardMask == mask
+            && row.dwForwardNextHop == u32::from_ne_bytes(gateway.octets())
+    };
+    // Leave split routes, VPNs and other interfaces alone.
+    if !route_is(Ip::UNSPECIFIED, profile.main, 0) || !route_is(profile.address, profile.main, 0) {
+        return None;
+    }
+    struct TempRoute(MIB_IPFORWARD_ROW2);
+    impl Drop for TempRoute {
+        fn drop(&mut self) {
+            unsafe {
+                DeleteIpForwardEntry2(&self.0);
+            }
+        }
+    }
+    let create = || unsafe {
+        let mut row: MIB_IPFORWARD_ROW2 = zeroed();
+        InitializeIpForwardEntry(&mut row);
+        if ConvertInterfaceIndexToLuid(index, &mut row.InterfaceLuid) != ERROR_SUCCESS {
+            return None;
+        }
+        row.InterfaceIndex = index;
+        row.DestinationPrefix.Prefix = addr(target);
+        row.DestinationPrefix.PrefixLength = 32;
+        row.SitePrefixLength = 32;
+        row.NextHop = addr(profile.alternate);
+        row.Protocol = MIB_IPPROTO_NETMGMT;
+        row.Metric = 1;
+        row.Immortal = 0;
+        row.ValidLifetime = 5;
+        row.PreferredLifetime = 5;
+        if CreateIpForwardEntry2(&row) != ERROR_SUCCESS {
+            return None;
+        }
+        Some(TempRoute(row))
+    };
+    check_host_route(
+        create,
+        || route_is(profile.address, profile.alternate, u32::MAX),
+        probe,
+        || route_is(profile.address, profile.main, 0),
+    )
+}
+
+// Check the path on both sides of the packet exchange. In particular an
+// expired host route must not allow an ordinary response via the main router.
+fn check_host_route<R>(
+    create: impl FnOnce() -> Option<R>,
+    pinned: impl Fn() -> bool,
+    probe: impl FnOnce() -> Option<bool>,
+    restored: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let entry = create()?;
+    if !pinned() {
+        return None;
+    }
+    let result = probe();
+    if !pinned() {
+        return None;
+    }
+    drop(entry);
+    if !restored() {
+        return None;
+    }
+    result
+}
+
+#[test]
+fn reject_unpinned_or_expired_probes_and_release_owned_routes() {
+    use std::cell::Cell;
+    struct Entry<'a>(&'a Cell<bool>);
+    impl Drop for Entry<'_> {
+        fn drop(&mut self) {
+            self.0.set(true)
+        }
+    }
+    assert_eq!(
+        check_host_route(|| None::<()>, || panic!(), || panic!(), || panic!()),
+        None
+    );
+    for (before, after, cleaned) in [
+        (false, false, true),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let dropped = Cell::new(false);
+        let sent = Cell::new(false);
+        let result = check_host_route(
+            || Some(Entry(&dropped)),
+            || if sent.get() { after } else { before },
+            || {
+                sent.set(true);
+                Some(true)
+            },
+            || {
+                assert!(dropped.get());
+                cleaned
+            },
+        );
+        assert!(dropped.get());
+        assert_eq!(sent.get(), before);
+        assert_eq!(result, (before && after && cleaned).then_some(true));
+    }
+}
+
+#[test]
+fn targeted_scan_matches_the_full_snapshot() {
+    let list = adapters().unwrap();
+    assert!(watched_adapter("__missing__").unwrap().is_none());
+    for a in list {
+        let current = watched_adapter(&a.guid).unwrap().unwrap();
+        assert_eq!(current.guid, a.guid);
+        assert_eq!(current.index, a.index);
+    }
 }

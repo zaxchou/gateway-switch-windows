@@ -4,9 +4,9 @@
   <img src="./assets/readme/gateway.svg" width="100%" alt="Gateway Switch for Windows · IPv4 switching and automatic failover">
 </p>
 
-**Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router.
+**Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.0.0/GatewaySwitch-4.0.0-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.0.0) · [Build from source](./docs/build.md)
+**[Download v4.1.3 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.1.3/GatewaySwitch-4.1.3-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.1.3) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
@@ -30,11 +30,21 @@ Use Windows 10 or 11 x64 with two IPv4 gateways on the same subnet. Extract the 
 
 Reserve the address on your router or choose an unused address outside the DHCP pool. A mask of `255.255.255.0` corresponds to prefix `24`. The app checks for conflicts with other local adapters only. Switching replaces previous settings. Restoring DHCP requires a DHCP server and cannot recover earlier manual settings.
 
+## Gateway and internet ping
+
+Every page shows gateway and internet ping. Press **F5** or click **Refresh** to update both. Diagnostics shows average and peak latency and missed replies for each target over the last 16 checks. Only replies count toward latency. Changing the adapter or gateway resets the history. Blocked ICMP can also cause missing replies.
+
+The visible window refreshes every six seconds by default. Disable auto refresh in Diagnostics if needed. The tray tooltip shows the last sample and its time. As of v4.1.3, minimizing the window or hiding it in the tray stops the UI timer. Failover and recovery checks keep their own schedule. The activity log retains the last 12 entries in memory.
+
 ## Automatic failover
 
 Enable Failover for the selected adapter and keep the app in the tray. The default interval is **30 seconds**. Choose 10, 15, 30, 60, 120, 180 or 300 seconds.
 
-Monitoring runs only when the protected adapter has exactly the saved static address, prefix and alternate gateway. The first failure triggers two quick retries. After three failed samples and a successful local check of the main router, the app keeps the static address and changes both gateway and DNS to the main router. Timeouts, retries and Windows changes take additional time. Switch back manually when ready.
+Monitoring runs only when the protected adapter has exactly the saved static address, prefix and alternate gateway. The first failure triggers two quick retries. After three failed samples and a successful local check of the main router, the app keeps the static address and changes both gateway and DNS to the main router. Timeouts, retries and Windows changes take additional time. Switch back manually when ready, or enable **Automatic failback** before an outage (off by default).
+
+After a verified automatic failover, the app checks internet access through the alternate at the selected interval. Three consecutive successes trigger a return using this adapter’s saved DNS policy. At the default interval, the third success is usually about a minute after the first. Manually switching that adapter or disabling failback cancels the pending return. Restarting the app rechecks the saved adapter and profile and restarts the count.
+
+Each recovery probe briefly adds a system-wide host route to one probe IP. Other traffic to that IP can also use the alternate until cleanup. The route is removed immediately after the probe and has a five-second lifetime. Existing connections may drop when gateways change. If the return fails verification, the app attempts to restore the main router and pauses further return attempts for five minutes.
 
 A responsive router does not guarantee internet access. An upstream outage, VPN or blocked probes can trigger failover. Quitting or sleeping suspends monitoring.
 
