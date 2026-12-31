@@ -387,6 +387,23 @@ impl App {
                 );
             }
             2 => {
+                if !c.watch_guid.is_empty() {
+                    hint = match self.login {
+                        Login::Admin => tr(
+                            "登录后自动监测，无需再次授权",
+                            "Failover starts at sign-in without a prompt",
+                        ),
+                        Login::On => {
+                            tr("登录后需授权才能监测", "Failover needs approval at sign-in")
+                        }
+                        Login::Off => tr(
+                            "自动回退已开，登录后需手动启动",
+                            "Failover on · Start the app manually",
+                        ),
+                        _ => tr("请检查登录启动项", "Check sign-in settings"),
+                    }
+                    .into();
+                }
                 row(
                     30,
                     tr("登录时自动启动", "Start at sign-in"),
@@ -423,8 +440,18 @@ impl App {
                 row(63, tr("包含预发布版", "Include previews"), String::new());
             }
             watch::TAB => {
-                hint = self.watch_status().into();
                 let on = !c.watch_guid.is_empty();
+                hint = if on {
+                    let login = match self.login {
+                        Login::Admin => tr("管理员自启", "Admin startup"),
+                        Login::On => tr("普通自启 · 需授权", "Sign-in prompt"),
+                        Login::Off => tr("未开启自启", "Manual start"),
+                        _ => tr("自启待检查", "Check startup"),
+                    };
+                    format!("{login}  ·  {}", self.watch_status())
+                } else {
+                    self.watch_status().into()
+                };
                 // The selected adapter can differ from the one being monitored.
                 let protected = if on {
                     c.profile(&c.watch_guid)
@@ -756,7 +783,12 @@ impl App {
                     self.login = startup::status(!self.c.watch_guid.is_empty());
                 }
             }
-            7 => self.tab = watch::TAB,
+            7 => {
+                self.tab = watch::TAB;
+                if !self.c.watch_guid.is_empty() {
+                    self.login = startup::status(true);
+                }
+            }
             8 => self.edit_profile(h),
             9 => self.tab = updates::TAB,
             60 => self.check_update(h, false),
@@ -851,15 +883,7 @@ impl App {
                 };
                 if mode == Login::Admin {
                     if !watching {
-                        self.tab = watch::TAB;
-                        self.c.alert(
-                            h,
-                            tr(
-                                "请先开启「故障时回退到主路由」并授权，再回到偏好设置选择管理员启动。",
-                                "Enable failover first, then choose Administrator in Preferences.",
-                            ),
-                        );
-                        return true;
+                        return self.enable_watch(h, true);
                     }
                     let msg = tr("将当前版本复制到 Program Files，并为当前账户创建登录计划任务。每次登录都将以管理员身份启动整个程序，无需再次确认。不会保存密码。\n\n在这里选择「关闭」可删除任务。是否继续？",
                         "Copy this version to Program Files and register a sign-in task for this user? The app will run as administrator at each sign-in without another prompt. No password is saved. Choose Off to remove the task.");
@@ -872,28 +896,7 @@ impl App {
                         return true;
                     }
                 }
-                let result = startup::set(mode, watching);
-                self.login = startup::status(watching);
-                if let Err(e) = result {
-                    self.c.alert(
-                        h,
-                        &format!(
-                            "{}\n{e}",
-                            tr(
-                                "启动项修改失败，请检查任务计划程序。",
-                                "Could not change startup. Check Task Scheduler."
-                            )
-                        ),
-                    );
-                } else if self.login != mode {
-                    self.c.alert(
-                        h,
-                        tr(
-                            "未能验证启动项，请检查任务计划程序。",
-                            "Could not verify startup. Check Task Scheduler.",
-                        ),
-                    );
-                }
+                self.set_login(h, mode);
             }
             31 => next.hidden = !next.hidden,
             32 => next.quit_on_close = !next.quit_on_close,
@@ -1027,6 +1030,42 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn sign_in_and_monitoring_show_independent_verified_states() {
+        let mut app = App::new(Settings::default(), PathBuf::new());
+        app.c.watch_guid = "a".into();
+        app.c.profiles.insert("a".into(), EXAMPLE);
+        for (login, pref, watch) in [
+            (Login::Off, "关闭", "未开启自启"),
+            (Login::On, "普通启动", "普通自启"),
+            (Login::Admin, "管理员启动", "管理员自启"),
+            (Login::Unknown, "无法读取启动项", "自启待检查"),
+            (Login::Repair, "请重新设置管理员启动", "自启待检查"),
+        ] {
+            app.login = login;
+            app.tab = 2;
+            app.update();
+            VIEW.with_borrow(|v| {
+                assert_eq!(v.rows[0].2, pref);
+                assert!(!v.hint.is_empty());
+            });
+            app.tab = watch::TAB;
+            app.update();
+            VIEW.with_borrow(|v| {
+                assert!(v.hint.contains(watch));
+                assert!(v.checked.contains(&50));
+            });
+        }
+        app.c.watch_guid.clear();
+        app.login = Login::On;
+        app.tab = 2;
+        app.update();
+        VIEW.with_borrow(|v| {
+            assert_eq!(v.rows[0].2, "普通启动");
+            assert!(v.hint.is_empty());
+        });
+    }
+
     #[test]
     fn ping_matches_across_tabs_and_tray_and_clears_when_switching() {
         let mut app = App::new(Settings::default(), PathBuf::new());

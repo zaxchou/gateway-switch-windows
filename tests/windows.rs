@@ -169,6 +169,39 @@ fn tray_and_settings() {
         assert_ne!(PostMessageW(dialog, WM_COMMAND, IDCANCEL as usize, 0), 0);
         until(|| IsWindow(dialog) == 0);
         assert_eq!(config(), c);
+        // On an already elevated desktop, exercise both entry points without
+        // prompting for UAC, registering a task or activating a real monitor.
+        if windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 {
+            let cancel_setup = |has_secondary: bool| {
+                let mut popup = std::ptr::null_mut();
+                until(|| {
+                    popup = GetLastActivePopup(h);
+                    !popup.is_null()
+                        && popup != h
+                        && IsWindowVisible(popup) != 0
+                        && !GetDlgItem(popup, 207).is_null()
+                });
+                let mut label = [0u16; 80];
+                let n = GetDlgItemTextW(popup, IDOK, label.as_mut_ptr(), 80);
+                assert_eq!(
+                    String::from_utf16_lossy(&label[..n as usize]),
+                    "开启回退和自启"
+                );
+                assert_eq!(IsWindowVisible(GetDlgItem(popup, 208)) != 0, has_secondary);
+                assert_ne!(PostMessageW(popup, WM_COMMAND, IDCANCEL as usize, 0), 0);
+                until(|| IsWindow(popup) == 0);
+                assert_eq!(config(), c);
+            };
+            click(65, 313);
+            click(725, 232);
+            until(menu_open);
+            post(WM_KEYDOWN, 35, 0); // Administrator
+            post(WM_KEYDOWN, 13, 0);
+            cancel_setup(false);
+            click(70, 172);
+            click(730, 232);
+            cancel_setup(true);
+        }
         click(62, 215);
         click(731, 346);
         until(|| config()["auto_refresh"] == false);

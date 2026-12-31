@@ -914,7 +914,7 @@ fn render_documentation() {
     c.watch_guid = "demo".into();
     c.auto_return = true;
     let mut app = App::new(c, PathBuf::new());
-    app.login = Login::Off;
+    app.login = Login::Admin;
     app.stats = "— · —".into();
     app.snapshot = Snapshot {
         list: vec![Adapter {

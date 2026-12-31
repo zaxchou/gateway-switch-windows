@@ -309,7 +309,7 @@ pub fn run() {
             return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let Ok(resumed) = watch::wait_for_previous() else {
+        let Ok(launch) = watch::wait_for_previous() else {
             alert(
                 null_mut(),
                 "请用当前登录的管理员账户授权。\nUse the signed-in administrator account.",
@@ -374,11 +374,16 @@ pub fn run() {
             );
             return;
         }
+        let resumed = launch != watch::Launch::Normal;
         let minimized = std::env::args_os().any(|a| a == "--minimized");
         if !c.watch_guid.is_empty()
             && !resumed
             && IsUserAnAdmin() == 0
-            && watch::elevate(minimized || c.hidden)
+            && watch::elevate(&if minimized || c.hidden {
+                watch::Launch::Minimized
+            } else {
+                watch::Launch::Resume
+            })
         {
             CloseHandle(mutex);
             return;
@@ -459,7 +464,38 @@ pub fn run() {
         app.schedule(h);
         app.schedule_updates(h, 75_000);
         if resumed && !minimized {
-            app.tab = watch::TAB
+            app.tab = if matches!(
+                launch,
+                watch::Launch::Setup {
+                    from_preferences: true,
+                    ..
+                }
+            ) {
+                2
+            } else {
+                watch::TAB
+            };
+            app.login = startup::status(!app.c.watch_guid.is_empty());
+        }
+        if let watch::Launch::Setup {
+            guid,
+            from_preferences,
+        } = launch
+        {
+            // Recheck the selection after UAC. An automatic selection can change
+            // while the desktop is locked or an adapter is disconnected.
+            app.snapshot.list = win::adapters().unwrap_or_default();
+            if app.c.watch_guid.is_empty() && app.current().is_some_and(|a| a.guid == guid) {
+                app.enable_watch(h, from_preferences);
+            } else {
+                app.c.alert(
+                    h,
+                    app.c.text(
+                        "网卡或监测设置已变化，请重新确认。",
+                        "Adapter or failover settings changed. Please try again.",
+                    ),
+                );
+            }
         }
         app.refresh(h);
         if (resumed
@@ -512,7 +548,7 @@ pub fn run() {
             }
             match msg.message {
                 SHOW => {
-                    if app.tab == 2 {
+                    if app.tab == 2 || app.tab == watch::TAB {
                         app.login = startup::status(!app.c.watch_guid.is_empty());
                     }
                     app.measure();

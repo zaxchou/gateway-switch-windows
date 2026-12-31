@@ -6,7 +6,7 @@
 
 **Gateway Switch** 让你从 Windows 托盘切换主路由、旁路网关和 DHCP。若运行在 NAS 上的旁路网关掉线，程序可以自动切回主路由，同时恢复 DNS。开启「恢复后切回旁路网关」后，旁路网关连续 3 轮通过联网检查，程序就会切回。
 
-**[下载 v4.2.2 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.2/GatewaySwitch-4.2.2-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.2)　·　[从源码构建](./docs/build.md)
+**[下载 v4.2.3 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.3/GatewaySwitch-4.2.3-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.3)　·　[从源码构建](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/switch.png" width="730" alt="切换网关页，当前使用旁路网关，DNS 固定为主路由，可切回主路由或恢复 DHCP">
@@ -57,7 +57,13 @@ v4.2.1 起，在「偏好设置 → 主题」选择 [浅色](./screenshots/prefs
 
 ## 登录时自动运行
 
-「偏好设置 → 登录时自动启动」默认关闭。普通启动沿用当前程序路径，开启自动回退后仍需授权。若当前 Windows 账户具备管理员权限，可先开启自动回退，再选择「管理员启动 · 自动回退」并确认。建议同时开启「启动时隐藏窗口」。
+首次使用时自启默认关闭。v4.2.3 起，保存网卡地址后，可以从任一入口开启无人值守监测。
+
+- **从「自动回退」进入**，打开「故障时回退到主路由」，选择[「开启回退和自启」](./screenshots/protection-light.png)。选择「仅开启回退」会保留原有的自启设置。
+- **从「偏好设置 → 登录时自动启动」进入**，选择「管理员启动 · 自动回退」。如尚未开启回退，可在同一个窗口确认两项。如果已有回退配置，只需确认管理员启动。
+- **只想让程序随登录运行**，可独立选择「普通启动」。若已开启自动回退，普通启动时仍需授权。「启动时隐藏窗口」只控制是否显示主窗口。
+
+登录任务验证通过后，偏好设置显示「管理员启动」。关闭自启仍可在本次运行中监测。关闭自动回退也会移除关联的管理员任务，普通启动不受影响。升级不会自行创建任务。
 
 管理员启动会把程序复制到 Program Files，在当前用户登录时通过任务计划程序以管理员权限启动整个应用，无需保存密码。手动重开仍可能弹出 UAC。手动升级时请退出旧实例，运行新版并重新选择管理员启动。卸载前请选择「关闭」移除任务，退出后再删除副本。详见 [启动与故障排查](./docs/operations.md)。
 

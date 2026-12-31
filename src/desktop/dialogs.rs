@@ -9,11 +9,13 @@ use windows_sys::Win32::UI::{
 };
 
 const WIDTH_DIP: i32 = 472;
+const FAILOVER_ONLY: i32 = 208;
 struct Dialog<'a> {
     c: &'a Settings,
     heading: &'a str,
     body: &'a str,
     primary: &'a str,
+    secondary: Option<&'a str>,
     cancel: bool,
     adapter: Option<&'a Adapter>,
     result: Cell<Option<Profile>>,
@@ -83,6 +85,7 @@ impl<'a> Dialog<'a> {
             heading,
             body,
             primary,
+            secondary: None,
             cancel,
             adapter: None,
             result: Cell::new(None),
@@ -94,6 +97,10 @@ impl<'a> Dialog<'a> {
     }
 
     unsafe fn show(&self, owner: HWND) -> bool {
+        self.choice(owner) == IDOK
+    }
+
+    unsafe fn choice(&self, owner: HWND) -> i32 {
         let id = if self.adapter.is_some() { 101 } else { 102 };
         let r = DialogBoxParamW(
             GetModuleHandleW(null()),
@@ -113,7 +120,7 @@ impl<'a> Dialog<'a> {
                 ),
             );
         }
-        r == 1
+        r as i32
     }
 
     fn ink(&self, dark: u32, light: u32) -> u32 {
@@ -202,14 +209,24 @@ impl<'a> Dialog<'a> {
         if !self.cancel {
             ShowWindow(GetDlgItem(h, IDCANCEL), SW_HIDE);
         }
-        place(
-            IDOK,
-            if self.cancel { 188 } else { 322 },
-            footer + 16,
-            126,
-            34,
-        );
-        place(IDCANCEL, 322, footer + 16, 126, 34);
+        if let Some(label) = self.secondary {
+            set(FAILOVER_ONLY, label);
+            place(IDOK, 24, footer + 16, 162, 34);
+            place(FAILOVER_ONLY, 194, footer + 16, 148, 34);
+            place(IDCANCEL, 350, footer + 16, 98, 34);
+        } else {
+            if self.adapter.is_none() {
+                ShowWindow(GetDlgItem(h, FAILOVER_ONLY), SW_HIDE);
+            }
+            place(
+                IDOK,
+                if self.cancel { 188 } else { 322 },
+                footer + 16,
+                126,
+                34,
+            );
+            place(IDCANCEL, 322, footer + 16, 126, 34);
+        }
         let mut r: RECT = zeroed();
         let mut client: RECT = zeroed();
         GetWindowRect(h, &mut r);
@@ -402,6 +419,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize
                 EndDialog(h, 0);
                 1
             }
+            FAILOVER_ONLY if d.secondary.is_some() => {
+                EndDialog(h, FAILOVER_ONLY as isize);
+                1
+            }
             IDOK => {
                 if d.adapter.is_some() {
                     let get = |id| {
@@ -434,6 +455,41 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize
 }
 
 impl Settings {
+    pub(super) unsafe fn confirm_protection(
+        &self,
+        h: HWND,
+        a: &Adapter,
+        from_preferences: bool,
+    ) -> Option<watch::Protection> {
+        let p = self.profile(&a.guid)?;
+        let tr = |z, e| self.text(z, e);
+        let msg = format!("{}   ·   #{}\n{}    {}\n{}    {}\n\n{}", a.name, a.index,
+            tr("旁路网关", "Alternate gateway"), p.alternate,
+            tr("回退后的网关和 DNS", "Backup gateway and DNS"), p.main,
+            tr("旁路连续 3 次检测失败且主路由可用时，自动切到主路由。恢复后自动切回需单独开启。\n\n同时开启自启后，程序会复制到 Program Files，创建当前账户的登录任务。每次登录后整个应用以管理员身份运行，无需再次授权，不保存密码。",
+               "After 3 failed checks, switch to the main router if available. Automatic return is optional.\n\nSign-in setup copies the app to Program Files and creates a scheduled task for your account. The entire app runs as administrator at sign-in without another prompt. No password is stored."));
+        let heading = tr(
+            "开启自动回退和登录自启？",
+            "Enable failover and start at sign-in?",
+        );
+        let mut d = Dialog::new(
+            h,
+            self,
+            heading,
+            &msg,
+            tr("开启回退和自启", "Enable both"),
+            true,
+        );
+        if !from_preferences {
+            d.secondary = Some(tr("仅开启回退", "Failover only"));
+        }
+        match d.choice(h) {
+            IDOK => Some(watch::Protection::WithStartup),
+            FAILOVER_ONLY if !from_preferences => Some(watch::Protection::Only),
+            _ => None,
+        }
+    }
+
     pub(super) unsafe fn confirm(&self, h: HWND, heading: &str, msg: &str, action: &str) -> bool {
         Dialog::new(h, self, heading, msg, action, true).show(h)
     }
@@ -520,7 +576,13 @@ mod tests {
         let mut label = [0u16; 64];
         GetDlgItemTextW(h, IDOK, label.as_mut_ptr(), 64);
         let suffix = if label[0] < 128 { "-en" } else { "" };
-        let name = if edit { "addresses" } else { "failback" };
+        let name = if edit {
+            "addresses"
+        } else if IsWindowVisible(GetDlgItem(h, FAILOVER_ONLY)) != 0 {
+            "protection"
+        } else {
+            "failback"
+        };
         let theme = if GetPixel(dc, 4, 4) & 255 < 128 {
             "dark"
         } else {
@@ -545,6 +607,21 @@ mod tests {
         }
         PostMessageW(GetFocus(), WM_KEYDOWN, if edit { 27 } else { 13 }, 0);
     }
+    unsafe extern "system" fn choose_protection(_: HWND, _: u32, id: usize, _: u32) {
+        KillTimer(null_mut(), id);
+        let h = GetActiveWindow();
+        if h.is_null() {
+            return;
+        }
+        let only = GetDlgItem(h, FAILOVER_ONLY);
+        let action = if IsWindowVisible(only) != 0 {
+            only
+        } else {
+            GetDlgItem(h, IDOK)
+        };
+        PostMessageW(action, BM_CLICK, 0, 0);
+    }
+
     #[test]
     #[ignore = "requires an interactive desktop"]
     fn modal_keyboard_and_themes() {
@@ -574,6 +651,19 @@ mod tests {
                     c.text("开启自动切回", "Enable failback")
                 ));
                 assert_eq!(FOCUS.get(), IDCANCEL);
+                assert_ne!(SetTimer(null_mut(), 0, 450, Some(dismiss)), 0);
+                assert_eq!(c.confirm_protection(null_mut(), &a, false), None);
+                assert_eq!(FOCUS.get(), IDCANCEL);
+                for (preferences, result) in [
+                    (false, watch::Protection::Only),
+                    (true, watch::Protection::WithStartup),
+                ] {
+                    assert_ne!(SetTimer(null_mut(), 0, 100, Some(choose_protection)), 0);
+                    assert_eq!(
+                        c.confirm_protection(null_mut(), &a, preferences),
+                        Some(result)
+                    );
+                }
             }
         }
     }

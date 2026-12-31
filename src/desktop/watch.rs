@@ -7,7 +7,68 @@ pub(super) const TAB: usize = 4;
 
 // Elevate at opt-in or manual launch, never in response to an outage.
 // The sign-in task already has an elevated interactive token.
-pub(super) unsafe fn elevate(minimized: bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Protection {
+    WithStartup,
+    Only,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Launch {
+    Normal,
+    Resume,
+    Minimized,
+    Setup {
+        guid: String,
+        from_preferences: bool,
+    },
+}
+
+impl Launch {
+    fn argument(&self) -> Option<String> {
+        match self {
+            Self::Resume => Some(String::new()),
+            Self::Minimized => Some("--minimized".into()),
+            Self::Setup {
+                guid,
+                from_preferences,
+            } if !guid.is_empty()
+                && guid
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() || b"{}-".contains(&c)) =>
+            {
+                let action = if *from_preferences {
+                    "--setup-login"
+                } else {
+                    "--setup-watch"
+                };
+                Some(format!("{action} {guid}"))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse(args: &[String]) -> Result<Self, ()> {
+        match args {
+            [] => Ok(Self::Resume),
+            [arg] if arg == "--minimized" => Ok(Self::Minimized),
+            [action, guid] if matches!(action.as_str(), "--setup-login" | "--setup-watch") => {
+                let setup = Self::Setup {
+                    guid: guid.clone(),
+                    from_preferences: action == "--setup-login",
+                };
+                setup.argument().ok_or(())?;
+                Ok(setup)
+            }
+            _ => Err(()),
+        }
+    }
+}
+
+pub(super) unsafe fn elevate(launch: &Launch) -> bool {
+    let Some(argument) = launch.argument() else {
+        return false;
+    };
     let Ok(path) = std::env::current_exe() else {
         return false;
     };
@@ -19,7 +80,7 @@ pub(super) unsafe fn elevate(minimized: bool) -> bool {
     let args = wide(&format!(
         "--watch-ui {} {sid} {}",
         std::process::id(),
-        if minimized { "--minimized" } else { "" }
+        argument
     ));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -38,10 +99,10 @@ pub(super) unsafe fn elevate(minimized: bool) -> bool {
     started
 }
 
-pub(super) unsafe fn wait_for_previous() -> Result<bool, ()> {
+pub(super) unsafe fn wait_for_previous() -> Result<Launch, ()> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--watch-ui") {
-        return Ok(false);
+        return Ok(Launch::Normal);
     }
     if let Some(pid) = args.next().and_then(|pid| pid.parse::<u32>().ok()) {
         let parent = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
@@ -53,7 +114,10 @@ pub(super) unsafe fn wait_for_previous() -> Result<bool, ()> {
     if args.next().ok_or(())? != startup::user_sid().map_err(|_| ())? {
         return Err(());
     }
-    Ok(true)
+    if IsUserAnAdmin() == 0 {
+        return Err(());
+    }
+    Launch::parse(&args.collect::<Vec<_>>())
 }
 
 #[derive(Default)]
@@ -376,102 +440,142 @@ impl App {
         }
     }
 
-    pub(super) unsafe fn toggle_watch(&mut self, h: HWND) -> bool {
-        let mut next = self.c.clone();
-        let enabling = next.watch_guid.is_empty();
-        let tr = |z, e| self.c.text(z, e);
-        if enabling {
-            let Some(a) = self.current() else {
-                self.c.alert(
-                    h,
-                    tr(
-                        "请先在「切换网关」选择网卡。",
-                        "Choose an adapter on the Switch page first.",
-                    ),
-                );
-                return true;
-            };
-            let Some(profile) = self.c.profile(&a.guid) else {
-                self.c.alert(
-                    h,
-                    tr(
-                        "请先为这张网卡设置地址。",
-                        "Set up this adapter in Addresses first.",
-                    ),
-                );
-                return true;
-            };
-            let msg=format!("{}   ·   #{}\n{}    {}\n{}    {}\n\n{}",a.name,a.index,
-                tr("旁路网关","Alternate gateway"),profile.alternate,
-                tr("回退后的网关和 DNS","Gateway and DNS after failover"),profile.main,
-                tr("旁路连续 3 次检测失败且主路由可用时，自动切到主路由。恢复后如需自动切回旁路，请另行开启。\n\n请用当前账户授权。可在偏好设置中启用管理员启动，以后登录无需再次确认。",
-                   "After 3 consecutive failures, switch to the main router if available. Automatic return is optional.\n\nApprove with your own account. Choose Administrator in Preferences to skip prompts at sign-in."));
-            if !self.c.confirm(
-                h,
-                tr("启用故障自动回退？", "Enable automatic failover?"),
-                &msg,
-                tr("开启自动回退", "Enable failover"),
-            ) {
-                return true;
-            }
-            next.watch_guid.clone_from(&a.guid);
-            next.watch_name.clone_from(&a.name);
-        } else {
-            self.login = startup::status(true);
-            if matches!(self.login, Login::Admin | Login::Repair | Login::Unknown) {
-                let msg = tr(
-                    "关闭自动回退也会移除本程序的管理员启动任务。确认关闭？",
-                    "Turning off failover also removes the administrator sign-in task. Continue?",
-                );
-                if !self.c.confirm(
-                    h,
-                    tr("关闭自动回退？", "Turn off failover?"),
-                    msg,
-                    tr("关闭", "Turn off"),
-                ) {
-                    return true;
-                }
-                if let Err(e) = startup::remove_admin() {
-                    self.c.alert(
-                        h,
-                        &format!(
-                            "{}\n{e}",
-                            tr(
-                                "无法确认任务是否已移除，请检查任务计划程序。监测将关闭。",
-                                "Check Task Scheduler for a remaining task. Monitoring will stop."
-                            )
-                        ),
-                    );
-                }
-                self.login = startup::status(false);
-            }
-            next.watch_guid.clear();
-            next.watch_name.clear();
-            next.auto_return = false;
-            next.pending_return = None;
+    pub(super) unsafe fn set_login(&mut self, h: HWND, mode: Login) {
+        let watching = !self.c.watch_guid.is_empty();
+        let result = startup::set(mode, watching);
+        self.login = startup::status(watching);
+        if result.is_ok() && self.login == mode {
+            return;
         }
-        if let Err(e) = next.save(&self.path) {
-            self.c.alert(h, &e.to_string());
+        let tr = |z, e| self.c.text(z, e);
+        let mut message = if mode == Login::Admin && watching {
+            tr("自动回退已开启，但未能确认管理员自启。请在「偏好设置」中重试，并检查任务计划程序。",
+               "Failover is active, but administrator startup could not be verified. Retry in Preferences or check Task Scheduler.")
+        } else {
+            tr("未能确认启动项修改，请检查任务计划程序。",
+               "Could not verify the startup change. Check Task Scheduler.")
+        }.to_owned();
+        if let Err(e) = result {
+            message.push_str(&format!("\n{e}"));
+        }
+        self.c.alert(h, &message);
+    }
+
+    // Both entry points end here. A command-line handoff only opens this
+    // dialog. It never authorizes a saved preference or a scheduled task.
+    pub(super) unsafe fn enable_watch(&mut self, h: HWND, from_preferences: bool) -> bool {
+        let tr = |z, e| self.c.text(z, e);
+        if !self.c.watch_guid.is_empty() {
             return true;
         }
-        if enabling && IsUserAnAdmin() == 0 {
-            if elevate(false) {
-                return false;
-            }
-            if let Err(e) = self.c.save(&self.path) {
-                self.c.alert(h, &e.to_string())
-            }
+        let Some(a) = self.current() else {
             self.c.alert(
                 h,
                 tr(
-                    "未获管理员授权，自动回退未开启。",
-                    "Failover is off. Administrator approval was not granted.",
+                    "请先在「切换网关」选择网卡。",
+                    "Choose an adapter on the Switch page first.",
+                ),
+            );
+            return true;
+        };
+        if self.c.profile(&a.guid).is_none() {
+            self.c.alert(
+                h,
+                tr(
+                    "请先为这张网卡设置地址。",
+                    "Set up this adapter in Addresses first.",
                 ),
             );
             return true;
         }
+        if IsUserAnAdmin() == 0 {
+            if elevate(&Launch::Setup {
+                guid: a.guid.clone(),
+                from_preferences,
+            }) {
+                return false;
+            }
+            self.c.alert(h, tr("未获管理员授权，自动回退和登录启动设置均未更改。",
+                               "Administrator approval was not granted. Failover and sign-in settings are unchanged."));
+            return true;
+        }
+        let Some(choice) = self.c.confirm_protection(h, a, from_preferences) else {
+            return true;
+        };
+        let mut next = self.c.clone();
+        next.watch_guid.clone_from(&a.guid);
+        next.watch_name.clone_from(&a.name);
+        if SetTimer(h, TIMER, next.watch_seconds * 1000, None) == 0 {
+            self.c.alert(
+                h,
+                tr(
+                    "无法启动监测，设置未更改。",
+                    "Could not start monitoring. Settings are unchanged.",
+                ),
+            );
+            return true;
+        }
+        if let Err(e) = next.save(&self.path) {
+            KillTimer(h, TIMER);
+            self.c.alert(h, &e.to_string());
+            return true;
+        }
+        self.watch.invalidate();
+        self.c = next;
+        if choice == Protection::WithStartup {
+            self.set_login(h, Login::Admin);
+        } else {
+            self.login = startup::status(true);
+        }
+        true
+    }
+
+    pub(super) unsafe fn toggle_watch(&mut self, h: HWND) -> bool {
+        if self.c.watch_guid.is_empty() {
+            return self.enable_watch(h, false);
+        }
+        let tr = |z, e| self.c.text(z, e);
+        self.login = startup::status(true);
+        let remove_task = matches!(self.login, Login::Admin | Login::Repair | Login::Unknown);
+        if remove_task
+            && !self.c.confirm(
+                h,
+                tr("关闭自动回退？", "Turn off failover?"),
+                tr(
+                    "关闭自动回退也会移除本程序的管理员启动任务。确认关闭？",
+                    "Turning off failover also removes the administrator sign-in task. Continue?",
+                ),
+                tr("关闭", "Turn off"),
+            )
+        {
+            return true;
+        }
+        let mut next = self.c.clone();
+        next.watch_guid.clear();
+        next.watch_name.clear();
+        next.auto_return = false;
+        next.pending_return = None;
+        if let Err(e) = next.save(&self.path) {
+            self.c.alert(h, &e.to_string());
+            return true;
+        }
         self.c = next;
         self.schedule(h);
+        if remove_task {
+            if let Err(e) = startup::remove_admin() {
+                self.c.alert(
+                    h,
+                    &format!(
+                        "{}\n{e}",
+                        self.c.text(
+                            "监测已关闭，但无法确认管理员任务是否已移除，请检查任务计划程序。",
+                            "Monitoring is off. Check Task Scheduler for a remaining task."
+                        )
+                    ),
+                );
+            }
+            self.login = startup::status(false);
+        }
         true
     }
 }
@@ -496,6 +600,30 @@ pub(super) unsafe fn notify(tray: &NOTIFYICONDATAW, msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevation_preserves_entry_point_and_adapter_without_enabling_anything() {
+        for launch in [
+            Launch::Resume,
+            Launch::Minimized,
+            Launch::Setup {
+                guid: "{AAAA-1234}".into(),
+                from_preferences: true,
+            },
+            Launch::Setup {
+                guid: "{AAAA-1234}".into(),
+                from_preferences: false,
+            },
+        ] {
+            let arg = launch.argument().unwrap();
+            let args: Vec<_> = arg.split_ascii_whitespace().map(str::to_owned).collect();
+            assert_eq!(Launch::parse(&args), Ok(launch));
+        }
+        assert!(Launch::Normal.argument().is_none());
+        assert!(Launch::parse(&["--setup-login".into()]).is_err());
+        assert!(Launch::parse(&["--setup-watch".into(), "--minimized".into()]).is_err());
+        assert!(Launch::parse(&["--setup-login".into(), "a b".into()]).is_err());
+    }
 
     // Exercise the real worker, adapter enumeration and result channel in a
     // tight loop. The impossible GUID cannot match a Windows network adapter.
