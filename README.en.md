@@ -6,7 +6,7 @@
 
 **Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download v4.2.4 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.4/GatewaySwitch-4.2.4-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.4) · [Build from source](./docs/build.md)
+**[Download v4.2.5 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.5/GatewaySwitch-4.2.5-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.5) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
@@ -68,9 +68,11 @@ The app verifies the scheduled task before displaying **Administrator**. This ta
 
 For a manual upgrade, exit the old instance, run the new version and reselect Administrator to refresh the copy. Choose Off before removing the app to delete the task.
 
-## Updates (v4.2.0 and later)
+## About & updates
 
-If you use v4.1.3 or earlier, upgrade manually once. Open **Updates → Check now**. If a newer release is available, choose **Install & restart** and confirm. Only Gateway Switch restarts.
+Press **F12** or select [About & updates](./screenshots/about-en.png) to see your version and open the GitHub repo. To support the project, choose **Star on GitHub** and click **Star** on the repository page.
+
+If you use v4.1.3 or earlier, upgrade manually once. Choose **Check now** under **About & updates** (**Updates** on earlier versions). If a newer release is available, choose **Install & restart** and confirm. Only Gateway Switch restarts.
 
 - **Check daily** is off by default. Enable it to check about 75 seconds after launch and every 24 hours thereafter. A tray notification announces new releases.
 - **Install automatically** is off by default. Enabling it also enables daily checks. Gateway changes, active probes and pending failback defer installation. Turning daily checks off also disables automatic installation.

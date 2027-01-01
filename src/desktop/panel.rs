@@ -10,6 +10,9 @@ const QUIT_Y: i32 = 472;
 const LEFT: i32 = 208;
 const RIGHT: i32 = WIDTH - 24;
 const ROW_H: i32 = 52;
+const STAR_X: i32 = RIGHT - 158;
+const PROJECT_WIDTH: i32 = 126;
+const PROJECT_X: i32 = STAR_X - PROJECT_WIDTH - 10;
 const ROW_TOP: i32 = 206;
 const GROUP_GAP: i32 = 10;
 const STATS_Y: i32 = 380;
@@ -113,7 +116,12 @@ fn buttons(v: &View) -> impl Iterator<Item = (usize, i32, i32, i32, i32)> + '_ {
     let (x, y, w, h) = REFRESH;
     let rows = v.rows.iter().enumerate().flat_map(|(i, (id, _, _))| {
         let y = row_y(v.tab, i);
-        if *id == 33 {
+        if *id == updates::PROJECT {
+            [
+                (updates::PROJECT, PROJECT_X, y + 9, PROJECT_WIDTH, 34),
+                (updates::STAR, STAR_X, y + 9, 142, 34),
+            ]
+        } else if *id == 33 {
             [
                 (33, RIGHT - 210, y + 9, 97, 34),
                 (35, RIGHT - 113, y + 9, 97, 34),
@@ -127,6 +135,32 @@ fn buttons(v: &View) -> impl Iterator<Item = (usize, i32, i32, i32, i32)> + '_ {
         .chain([(6, 8, QUIT_Y - 18, 168, 36)])
         .filter(|&(id, ..)| id != 0 && enabled(v, id))
 }
+#[test]
+fn about_links_have_separate_targets_and_leave_update_controls_in_order() {
+    let mut app = App::new(Settings::default(), PathBuf::new());
+    app.tab = updates::TAB;
+    for english in [false, true] {
+        app.c.english = english;
+        app.update();
+        VIEW.with_borrow(|v| {
+            let ids: Vec<_> = buttons(v).map(|b| b.0).collect();
+            assert_eq!(
+                &ids[NAV.len() + 1..],
+                &[updates::PROJECT, updates::STAR, 60, 61, 62, 63, 6]
+            );
+            assert_eq!(v.rows[0].2, crate::update::CURRENT);
+        });
+        assert_eq!(hit(PROJECT_X + 48, 232), updates::PROJECT);
+        assert_eq!(hit(STAR_X + 70, 232), updates::STAR);
+        assert_eq!(hit(STAR_X - 5, 232), 0);
+        assert_eq!(hit(240, 232), 0);
+        assert_eq!(hit(700, 284), 60);
+    }
+    app.tab = 2;
+    app.update();
+    assert_eq!(hit(STAR_X + 70, 232), 30);
+}
+
 pub unsafe fn invalidate(h: HWND, x: i32, y: i32, w: i32, ht: i32) {
     let mut r = zeroed();
     GetClientRect(h, &mut r);
@@ -157,6 +191,9 @@ pub unsafe fn key(h: HWND, k: usize) {
     }
     VIEW.with_borrow_mut(|v| {
         match k {
+            0x7b => {
+                PostMessageW(h, ACT, 9, 1);
+            } // F12: About & updates
             0x74 if enabled(v, 5) => {
                 PostMessageW(h, ACT, 5, 1);
             } // F5
@@ -412,11 +449,11 @@ impl Canvas {
             tr("诊断", "Diagnostics"),
             tr("自动回退", "Failover"),
             tr("地址设置", "Addresses"),
-            tr("软件更新", "Updates"),
+            tr("关于与更新", "About & updates"),
         ];
         if bounds.left < 184 && bounds.top < 365 {
             if bounds.top < 54 && bounds.left < 48 && bounds.bottom > 22 {
-                icons::brand(self.dc);
+                icons::brand(self.dc, 16, 22);
             }
             self.text("Gateway Switch", 54, 38, 126, 15, true, text, 0);
             for (i, id) in NAV.into_iter().enumerate() {
@@ -626,6 +663,46 @@ impl Canvas {
                         1,
                         rule,
                     );
+                }
+                if id == updates::PROJECT {
+                    icons::brand(self.dc, LEFT + 16, y - 16);
+                    self.text(label, LEFT + 58, y - 9, 226, 15, true, text, 0);
+                    self.text(value, LEFT + 58, y + 10, 226, 12, false, sub, 0);
+
+                    let link = if hot(id) { hover } else { surface };
+                    self.rect(PROJECT_X, y - 17, PROJECT_WIDTH, 34, 5, link);
+                    self.text(
+                        tr("GitHub 主页", "GitHub repo"),
+                        PROJECT_X + 10,
+                        y,
+                        84,
+                        14,
+                        false,
+                        accent,
+                        DT_CENTER,
+                    );
+                    icons::glyph(self.dc, icons::EXTERNAL, PROJECT_X + 105, y, accent, link);
+
+                    let tint = if v.pressed == updates::STAR {
+                        ink(0x1c3c50, 0xc8e3fa)
+                    } else if hot(updates::STAR) {
+                        ink(0x284d65, 0xd6ebff)
+                    } else {
+                        ink(0x233e50, 0xe5f2ff)
+                    };
+                    self.rect(STAR_X, y - 17, 142, 34, 5, tint);
+                    icons::glyph(self.dc, icons::STAR, STAR_X + 20, y, accent, tint);
+                    self.text(
+                        tr("给项目点 Star", "Star on GitHub"),
+                        STAR_X + 32,
+                        y,
+                        102,
+                        13,
+                        true,
+                        accent,
+                        DT_CENTER,
+                    );
+                    continue;
                 }
                 if id != 0 && id != 33 && enabled && hot(id) {
                     self.rect(
@@ -969,6 +1046,8 @@ fn render_documentation() {
         ("network", 1, true, false),
         ("prefs", 2, true, false),
         ("updates", updates::TAB, true, false),
+        ("about-light", updates::TAB, false, false),
+        ("about-en", updates::TAB, false, true),
         ("diagnostics", 3, true, false),
         ("failover", 4, true, false),
         ("failover-light", 4, false, false),

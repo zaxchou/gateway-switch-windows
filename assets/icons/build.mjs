@@ -64,13 +64,14 @@ writeFileSync(banner,readFileSync(banner,"utf8").replace(marker,mark));
 
 // One byte of coverage per pixel, arranged by size and then by action ID.
 // Paint tints these monochrome masks without loading an SVG engine or fonts.
-const glyphs = ["arrow_swap","globe","settings","pulse","arrow_clockwise","arrow_exit","shield_checkmark","router","arrow_download"];
+const glyphs = ["arrow_swap","globe","settings","pulse","arrow_clockwise","arrow_exit","shield_checkmark","router","info","arrow_up_right","star"];
 const masks=[];
 for (const px of [20,25,30,35,40,50,60]) {
   const artwork=glyphs.map((name,index)=>{
     const refresh=name==="arrow_clockwise";
     const size=refresh?20:24;
-    const source=shape(name+(refresh?"_20_filled":"_24_regular"));
+    const style = refresh || name === "star" ? "filled" : "regular";
+    const source=shape(name+"_"+size+"_"+style);
     return `<g transform="translate(0 ${index*px}) scale(${px/size})">${source}</g>`;
   }).join("");
   const pixels=render(`<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px*glyphs.length}">${artwork}</svg>`,px,"gray:-");

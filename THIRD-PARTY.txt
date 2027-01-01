@@ -192,8 +192,8 @@ DEALINGS IN THE SOFTWARE.
 Microsoft Fluent UI System Icons
 https://github.com/microsoft/fluentui-system-icons
 @fluentui/svg-icons 1.1.348, commit 953b27cf2619d09f10a700ab48f11f423140e1aa
-The app icon combines Globe Color and Arrow Swap. Navigation and refresh
-glyphs are rasterized from the same set. See assets/icons in the source tree.
+The app icon combines Globe Color and Arrow Swap. Navigation, refresh
+and About glyphs are rasterized from the same set. See assets/icons in the source tree.
 
 MIT License
 

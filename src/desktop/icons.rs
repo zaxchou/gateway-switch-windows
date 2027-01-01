@@ -44,20 +44,22 @@ unsafe fn device_width(dc: HDC, x: i32, w: i32) -> i32 {
 thread_local! {
     static BRAND: RefCell<(i32, Icon)> = const { RefCell::new((0, Icon(null_mut()))) };
 }
-pub(super) unsafe fn brand(dc: HDC) {
-    let px = device_width(dc, 16, 32);
+pub(super) unsafe fn brand(dc: HDC, x: i32, y: i32) {
+    let px = device_width(dc, x, 32);
     BRAND.with_borrow_mut(|(cached, icon)| {
         if px != *cached {
             *icon = Icon::load(px);
             *cached = px;
         }
-        DrawIconEx(dc, 16, 22, icon.0, 32, 32, 0, null_mut(), DI_NORMAL);
+        DrawIconEx(dc, x, y, icon.0, 32, 32, 0, null_mut(), DI_NORMAL);
     });
 }
 
 const SIZES: [usize; 7] = [20, 25, 30, 35, 40, 50, 60];
-const GLYPHS: usize = 9;
-static MASKS: &[u8; 97650] = include_bytes!("../../assets/icons/glyphs.a8");
+pub(super) const EXTERNAL: usize = 10;
+pub(super) const STAR: usize = 11;
+const GLYPHS: usize = 11;
+static MASKS: &[u8; 119350] = include_bytes!("../../assets/icons/glyphs.a8");
 
 fn mask(id: usize, px: i32) -> (usize, &'static [u8]) {
     let n = *SIZES

@@ -3,6 +3,19 @@ use crate::update::{self, Failure, Package, Staged};
 
 pub(super) const TIMER: usize = 3;
 pub(super) const TAB: usize = 6;
+pub(super) const PROJECT: usize = 64;
+pub(super) const STAR: usize = 65;
+
+// Only navigate to this project's HTTPS page. The text fragment asks
+// supporting browsers to highlight Star. GitHub handles authentication and the actual click.
+fn project_url(id: usize) -> Option<&'static str> {
+    match id {
+        PROJECT => Some(env!("CARGO_PKG_REPOSITORY")),
+        STAR => Some(concat!(env!("CARGO_PKG_REPOSITORY"), "#:~:text=Star")),
+        _ => None,
+    }
+}
+
 const DAY: u32 = 86_400_000;
 
 #[derive(Default, PartialEq, Debug)]
@@ -65,7 +78,7 @@ impl Updates {
             )
         } else {
             (
-                tr("可用版本", "Available release").into(),
+                tr("软件更新", "Software updates").into(),
                 tr("检查更新", "Check now"),
             )
         };
@@ -83,6 +96,40 @@ impl Updates {
 }
 
 impl App {
+    pub(super) unsafe fn open_project(&self, h: HWND, id: usize) {
+        let Some(url) = project_url(id).filter(|_| self.tab == TAB) else {
+            return;
+        };
+        let url_w = wide(url);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            hwnd: h,
+            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+            lpVerb: windows_sys::w!("open"),
+            lpFile: url_w.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..zeroed()
+        };
+        let initialized = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let opened = ShellExecuteExW(&mut info) != 0;
+        if initialized {
+            CoUninitialize();
+        }
+        if !opened {
+            self.c.info(
+                h,
+                self.c.text("无法打开浏览器", "Could not open browser"),
+                &format!(
+                    "{}\n{url}",
+                    self.c.text(
+                        "请复制链接到浏览器中打开。",
+                        "Copy this link into your browser."
+                    )
+                ),
+            );
+        }
+    }
+
     pub(super) unsafe fn schedule_updates(&mut self, h: HWND, delay: u32) {
         KillTimer(h, TIMER);
         if self.c.check_updates && SetTimer(h, TIMER, delay, None) == 0 {
@@ -258,6 +305,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_links_only_navigate_to_the_public_repository() {
+        let repo = "https://github.com/zaxchou/gateway-switch-windows";
+        assert_eq!(project_url(PROJECT), Some(repo));
+        assert_eq!(
+            project_url(STAR).unwrap().split_once('#'),
+            Some((repo, ":~:text=Star"))
+        );
+        assert_eq!(project_url(60), None);
+        assert_eq!(project_url(usize::MAX), None);
+    }
+
     fn package() -> Package {
         Package {
             tag: "v8.2.1".into(),

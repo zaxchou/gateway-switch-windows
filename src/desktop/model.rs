@@ -430,8 +430,8 @@ impl App {
                 let (status, label, action) = self.updates.rows(c);
                 hint = status;
                 row(
-                    0,
-                    tr("当前版本", "Current version"),
+                    updates::PROJECT,
+                    "Gateway Switch",
                     crate::update::CURRENT.into(),
                 );
                 row(60, &label, action);
@@ -795,6 +795,7 @@ impl App {
             }
             8 => self.edit_profile(h),
             9 => self.tab = updates::TAB,
+            updates::PROJECT | updates::STAR => self.open_project(h, id),
             60 => self.check_update(h, false),
             61..=63 => self.update_preferences(h, id),
             50 => return self.toggle_watch(h),

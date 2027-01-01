@@ -6,7 +6,7 @@
 
 **Gateway Switch** 让你从 Windows 托盘切换主路由、旁路网关和 DHCP。若运行在 NAS 上的旁路网关掉线，程序可以自动切回主路由，同时恢复 DNS。开启「恢复后切回旁路网关」后，旁路网关连续 3 轮通过联网检查，程序就会切回。
 
-**[下载 v4.2.4 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.4/GatewaySwitch-4.2.4-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.4)　·　[从源码构建](./docs/build.md)
+**[下载 v4.2.5 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.5/GatewaySwitch-4.2.5-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.5)　·　[从源码构建](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/switch.png" width="730" alt="切换网关页，当前使用旁路网关，DNS 固定为主路由，可切回主路由或恢复 DHCP">
@@ -71,9 +71,11 @@ v4.2.4 起，[偏好设置 → 启动时最小化到托盘](./screenshots/prefs-
 
 管理员启动会把程序复制到 Program Files，在当前用户登录时通过任务计划程序以管理员权限启动整个应用，无需保存密码。手动重开仍可能弹出 UAC。手动升级时请退出旧实例，运行新版并重新选择管理员启动。卸载前请选择「关闭」移除任务，退出后再删除副本。详见 [启动与故障排查](./docs/operations.md)。
 
-## 软件更新（v4.2.0 起）
+## 关于与更新
 
-v4.1.3 及更早的版本需要先手动升级一次。打开 [软件更新](./screenshots/updates.png)，点击「检查更新」。发现新版后，点击「安装并重启」并确认即可。只会重启 Gateway Switch。
+按 **F12** 或点击侧栏的「关于与更新」，可查看当前版本，打开 [GitHub 主页](https://github.com/zaxchou/gateway-switch-windows)。如果这个工具帮到了你，点击「给项目点 Star」，再在 GitHub 页面上点击 **Star** 即可。[浅色界面](./screenshots/about-light.png) · [深色界面](./screenshots/updates.png)
+
+v4.1.3 及更早的版本需要先手动升级一次。在「关于与更新」（旧版为「软件更新」）点击「检查更新」。发现新版后，点击「安装并重启」并确认即可。只会重启 Gateway Switch。
 
 - **每日检查更新**默认关闭。开启后，启动约 75 秒后检查一次，之后每 24 小时检查一次。发现新版会通过托盘提醒。
 - **自动安装并重启**默认关闭。确认开启后，会同时开启每日检查。正在切换网关、检测故障或等待旁路恢复时会推迟安装。关闭每日检查也会关闭自动安装。

@@ -25,7 +25,7 @@ The release executable is `target\release\gateway-switch.exe`. For GNU builds, i
 
 ## Icon assets
 
-Normal builds use the checked-in `gateway.ico` and `assets/icons/glyphs.a8`. The ICO contains 16 PNG frames from 16 to 256 pixels. The sidebar and refresh masks use the action order in `assets/icons/build.mjs`. They cover 100%, 125%, 150%, 175%, 200%, 250% and 300% scaling.
+Normal builds use the checked-in `gateway.ico` and `assets/icons/glyphs.a8`. The ICO contains 16 PNG frames from 16 to 256 pixels. The sidebar, refresh and About masks use the glyph order in `assets/icons/build.mjs`. They cover 100%, 125%, 150%, 175%, 200%, 250% and 300% scaling.
 
 To regenerate after editing the artwork, run `node assets/icons/build.mjs` with Node.js, Inkscape and ImageMagick 7 on PATH. The script also refreshes the logo in the README banner. Keep the MIT attribution in `THIRD-PARTY.txt` when distributing the app. Set `GWS_DOC_SCALE` to one of the percentages above as an integer to test a particular scale with `render_documentation`. The default is 200.
 
