@@ -417,7 +417,11 @@ impl App {
                     }
                     .into(),
                 );
-                row(31, tr("启动时隐藏窗口", "Start in tray"), String::new());
+                row(
+                    31,
+                    tr("启动时最小化到托盘", "Start minimized to tray"),
+                    String::new(),
+                );
                 row(32, tr("关闭时退出应用", "Quit on close"), String::new());
                 row(33, tr("主题", "Theme"), String::new());
                 row(34, "语言  /  Language", tr("简体中文", "English").into());

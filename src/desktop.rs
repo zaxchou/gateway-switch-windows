@@ -498,11 +498,9 @@ pub fn run() {
             }
         }
         app.refresh(h);
-        if (resumed
-            || !app.c.hidden
-            || std::env::args_os().nth(1).is_some_and(|a| a == "--updated"))
-            && !minimized
-        {
+        // Interactive setup must return to its page after UAC. Regular launches
+        // and update restarts respect the tray preference without flashing a window.
+        if (resumed || !app.c.hidden) && !minimized {
             app.measure();
             app.update();
             reveal(h)

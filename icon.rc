@@ -12,8 +12,8 @@
 
 1 ICON "gateway.ico"
 1 VERSIONINFO
-FILEVERSION 4,2,3,0
-PRODUCTVERSION 4,2,3,0
+FILEVERSION 4,2,4,0
+PRODUCTVERSION 4,2,4,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -23,10 +23,10 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "zaxchou\0"
    VALUE "FileDescription", "Gateway Switch\0"
-   VALUE "FileVersion", "4.2.3\0"
+   VALUE "FileVersion", "4.2.4\0"
    VALUE "OriginalFilename", "gateway-switch.exe\0"
    VALUE "ProductName", "Gateway Switch\0"
-   VALUE "ProductVersion", "4.2.3\0"
+   VALUE "ProductVersion", "4.2.4\0"
   END
  END
  BLOCK "VarFileInfo"

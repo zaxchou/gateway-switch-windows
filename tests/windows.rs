@@ -1,12 +1,13 @@
 #![cfg(windows)]
 use std::{
     fs,
+    os::windows::io::AsRawHandle,
     process::{Child, Command},
     ptr::null,
     thread::sleep,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::Win32::{System::Threading::WaitForInputIdle, UI::WindowsAndMessaging::*};
 
 struct Process(Child);
 impl Drop for Process {
@@ -42,17 +43,29 @@ fn tray_and_settings() {
         );
         let exe = std::env::var_os("GATEWAY_TEST_BIN")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_gateway-switch").into());
-        let mut app = Process(
-            Command::new(&exe)
-                .env("LOCALAPPDATA", &path)
-                .spawn()
-                .unwrap(),
-        );
-        let mut h = std::ptr::null_mut();
-        until(|| {
-            h = FindWindowW(class.as_ptr(), null());
-            !h.is_null() && IsWindowVisible(h) != 0
-        });
+        let launch = |in_tray: bool| {
+            let app = Process(
+                Command::new(&exe)
+                    .env("LOCALAPPDATA", &path)
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut h = std::ptr::null_mut();
+            until(|| {
+                h = FindWindowW(class.as_ptr(), null());
+                !h.is_null()
+            });
+            // A just-created top-level window is always initially hidden.
+            // Check after initialization, once the GUI is waiting for input.
+            assert_eq!(WaitForInputIdle(app.0.as_raw_handle(), 10000), 0);
+            assert_eq!(IsWindowVisible(h) == 0, in_tray);
+            if in_tray {
+                assert_ne!(PostMessageW(h, WM_APP + 1, 0, WM_LBUTTONUP as isize), 0);
+                until(|| IsWindowVisible(h) != 0);
+            }
+            (app, h)
+        };
+        let (mut app, h) = launch(true);
         let mut pid = 0;
         let ui_thread = GetWindowThreadProcessId(h, &mut pid);
         assert_eq!(pid, app.0.id());
@@ -237,9 +250,24 @@ fn tray_and_settings() {
         until(|| config()["preview_updates"] == false);
         click(730, 346);
         until(|| config()["check_updates"] == false);
+        // Turning the preference off affects the next launch, not this window.
+        click(65, 313);
+        assert_eq!(config()["hidden"], true);
+        click(730, 284);
+        until(|| config()["hidden"] == false);
+        assert_ne!(IsWindowVisible(h), 0);
         post(WM_APP + 7, 6, 0);
         until(|| app.0.try_wait().unwrap().is_some());
         assert!(app.0.wait().unwrap().success());
+        let (mut visible, h) = launch(false);
+        assert_ne!(PostMessageW(h, WM_APP + 7, 31, 0), 0);
+        until(|| config()["hidden"] == true);
+        assert_ne!(IsWindowVisible(h), 0);
+        assert_ne!(PostMessageW(h, WM_APP + 7, 6, 0), 0);
+        until(|| visible.0.try_wait().unwrap().is_some());
+        let (mut tray, h) = launch(true);
+        assert_ne!(PostMessageW(h, WM_APP + 7, 6, 0), 0);
+        until(|| tray.0.try_wait().unwrap().is_some());
     }
     fs::remove_file(settings).unwrap();
     fs::remove_dir(dir).unwrap();

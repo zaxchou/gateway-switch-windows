@@ -6,7 +6,7 @@
 
 **Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download v4.2.3 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.3/GatewaySwitch-4.2.3-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.3) · [Build from source](./docs/build.md)
+**[Download v4.2.4 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.4/GatewaySwitch-4.2.4-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.4) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
@@ -20,7 +20,7 @@ On the Failover page, the first switch shows the main router used during an outa
 
 ## Get started
 
-Use Windows 10 or 11 x64 with two IPv4 gateways on the same subnet. Extract the portable ZIP and run `gateway-switch.exe`. This pre-release is unsigned. Record the original settings and make your first change on a computer you can access locally.
+Use Windows 10 or 11 x64 with two IPv4 gateways on the same subnet. Extract the portable ZIP and run `gateway-switch.exe`. Click the tray icon or launch the app again to open the main window. This pre-release is unsigned. Record the original settings and make your first change on a computer you can access locally.
 
 1. **Select the adapter** on Switch. Check its address, prefix and default gateway on Network.
 2. **Open Addresses.** Enter a static IPv4 address reserved for this PC, its prefix length and both gateway addresses. All three hosts must be distinct and on the same subnet. Saving pins the adapter and stores the profile without applying it.
@@ -52,13 +52,17 @@ Each recovery probe briefly adds a system-wide host route to one probe IP. Other
 
 A responsive router does not guarantee internet access. An upstream outage, VPN or blocked probes can trigger failover. Quitting or sleeping suspends monitoring.
 
+## Start minimized to tray
+
+In v4.2.4 and later, **Preferences → Start minimized to tray** defaults to on. Turn it off to show the main window on the next launch. Upgrades keep the saved **Start in tray** choice. This setting leaves sign-in and failover preferences unchanged.
+
 ## Start at sign-in
 
 Startup is off by default. After saving the adapter profile, v4.2.3 lets you enable unattended monitoring from either page.
 
 - In **Failover**, turn on **Fail over to main router** and choose **Enable both**. **Failover only** keeps your existing sign-in preference.
 - In **Preferences → Start at sign-in**, choose **Administrator · failover**. If monitoring is off, confirm both in one dialog. If it is already on, just confirm administrator startup.
-- **Standard** launches the current executable at sign-in. Monitoring still requires approval. **Start in tray** only controls window visibility.
+- **Standard** launches the current executable at sign-in. Monitoring still requires approval.
 
 The app verifies the scheduled task before displaying **Administrator**. This task launches the protected copy in Program Files as administrator at sign-in. No password is stored. Manual launches can still prompt for approval. Turning off sign-in leaves monitoring active while the app is open. Turning off failover also removes its administrator task, leaving standard startup alone. Upgrading does not create a task.
 

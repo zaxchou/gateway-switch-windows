@@ -55,7 +55,7 @@ impl Default for Settings {
             pending_return: None,
             english: false,
             dark: true,
-            hidden: false,
+            hidden: true,
             quit_on_close: false,
             extra: BTreeMap::new(),
         }
@@ -143,6 +143,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn start_in_tray_defaults_on_and_respects_saved_choices() {
+        let root = std::env::temp_dir().join(format!("gateway-tray-{}", std::process::id()));
+        let path = root.join("settings.json");
+        assert!(Settings::load(&path, false).unwrap().hidden);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&path, br#"{"quit_on_close":true}"#).unwrap();
+        let mut settings = Settings::load(&path, false).unwrap();
+        assert!(settings.hidden);
+        for hidden in [false, true] {
+            settings.hidden = hidden;
+            settings.save(&path).unwrap();
+            let saved = Settings::load(&path, false).unwrap();
+            assert_eq!(saved.hidden, hidden);
+            assert!(saved.quit_on_close && saved.watch_guid.is_empty());
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn legacy_migration_and_isolation() {
         let root = std::env::temp_dir().join(format!("gateway-settings-{}", std::process::id()));
