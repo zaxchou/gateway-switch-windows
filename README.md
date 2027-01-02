@@ -6,7 +6,7 @@
 
 **Gateway Switch** 让你从 Windows 托盘切换主路由、旁路网关和 DHCP。若运行在 NAS 上的旁路网关掉线，程序可以自动切回主路由，同时恢复 DNS。开启「恢复后切回旁路网关」后，旁路网关连续 3 轮通过联网检查，程序就会切回。
 
-**[下载 v4.2.5 Windows x64 便携版](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.5/GatewaySwitch-4.2.5-windows-x64.zip)**　·　[预发布说明](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.5)　·　[从源码构建](./docs/build.md)
+**[下载 v4.2.5 正式版 · Windows x64 便携包](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.5/GatewaySwitch-4.2.5-windows-x64.zip)**　·　[最新正式版](https://github.com/zaxchou/gateway-switch-windows/releases/latest)　·　[从源码构建](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/switch.png" width="730" alt="切换网关页，当前使用旁路网关，DNS 固定为主路由，可切回主路由或恢复 DHCP">
@@ -16,7 +16,7 @@
 
 ## 第一次使用
 
-适用于 Windows 10 / 11 x64，同一局域网内有两个 IPv4 网关。解压后运行 `gateway-switch.exe`。默认直接进入系统托盘，单击托盘图标或再次运行程序即可打开主窗口。当前预发布版未签名，首次切换请在能直接操作的电脑上进行，并记下原配置。
+适用于 Windows 10 / 11 x64，同一局域网内有两个 IPv4 网关。解压后运行 `gateway-switch.exe`。默认直接进入系统托盘，单击托盘图标或再次运行程序即可打开主窗口。当前版本未签名，首次切换请在能直接操作的电脑上进行，并记下原配置。
 
 1. **选择网卡。** 在「切换网关」中选择以太网或 WLAN。可先在「网络状态」核对当前 IPv4、前缀和默认网关。
 2. **打开「地址设置」。** 填写为这台电脑预留的静态 IPv4、前缀长度、主路由和旁路网关。三个地址要在同一网段且互不相同。保存只会记录这张网卡的方案。

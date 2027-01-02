@@ -6,7 +6,7 @@
 
 **Gateway Switch** lets you switch between your main router, an alternate IPv4 gateway and DHCP from the Windows tray. If a gateway hosted on a NAS goes offline, the app can move both the default route and DNS back to the main router. Enable automatic failback to switch back once the alternate gateway passes three consecutive internet checks.
 
-**[Download v4.2.5 for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.5/GatewaySwitch-4.2.5-windows-x64.zip)** · [Pre-release notes](https://github.com/zaxchou/gateway-switch-windows/releases/tag/v4.2.5) · [Build from source](./docs/build.md)
+**[Download v4.2.5 stable for Windows x64](https://github.com/zaxchou/gateway-switch-windows/releases/download/v4.2.5/GatewaySwitch-4.2.5-windows-x64.zip)** · [Latest release](https://github.com/zaxchou/gateway-switch-windows/releases/latest) · [Build from source](./docs/build.md)
 
 <p align="center">
   <img src="./screenshots/english.png" width="730" alt="Switch page with the alternate gateway active and DNS fixed to the main router">
@@ -20,7 +20,7 @@ On the Failover page, the first switch shows the main router used during an outa
 
 ## Get started
 
-Use Windows 10 or 11 x64 with two IPv4 gateways on the same subnet. Extract the portable ZIP and run `gateway-switch.exe`. Click the tray icon or launch the app again to open the main window. This pre-release is unsigned. Record the original settings and make your first change on a computer you can access locally.
+Use Windows 10 or 11 x64 with two IPv4 gateways on the same subnet. Extract the portable ZIP and run `gateway-switch.exe`. Click the tray icon or launch the app again to open the main window. This build is unsigned. Record the original settings and make your first change on a computer you can access locally.
 
 1. **Select the adapter** on Switch. Check its address, prefix and default gateway on Network.
 2. **Open Addresses.** Enter a static IPv4 address reserved for this PC, its prefix length and both gateway addresses. All three hosts must be distinct and on the same subnet. Saving pins the adapter and stores the profile without applying it.

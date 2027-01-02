@@ -29,6 +29,15 @@ Normal builds use the checked-in `gateway.ico` and `assets/icons/glyphs.a8`. The
 
 To regenerate after editing the artwork, run `node assets/icons/build.mjs` with Node.js, Inkscape and ImageMagick 7 on PATH. The script also refreshes the logo in the README banner. Keep the MIT attribution in `THIRD-PARTY.txt` when distributing the app. Set `GWS_DOC_SCALE` to one of the percentages above as an integer to test a particular scale with `render_documentation`. The default is 200.
 
+## Publishing on GitHub
+
+Publish stable releases by default. The attachment workflow checks for a private draft with the pre-release flag set while the assets are being prepared.
+
+1. Wait for the Windows build on the intended main commit to pass. Create a draft using `gh release create "$tag" --draft --prerelease --target "$sha"` with the version tag and full commit SHA.
+2. Run `gh workflow run attach.yml --ref main -f run="$run" -f tag="$tag"` with the successful build run ID. Verify the attached ZIP, SHA-256 and version before publication.
+3. Publish with `gh release edit "$tag" --draft=false --prerelease=false --latest --notes-file notes.md`. Only use `--prerelease --latest=false` instead when a preview was explicitly requested.
+4. Verify the public [latest release](https://github.com/zaxchou/gateway-switch-windows/releases/latest), the tag target and the downloaded file digest. Confirm that the updater with previews disabled sees the new stable version.
+
 ## Update package checks
 
 Use a numeric tag such as `v4.2.0`. Keep the Cargo version, the version resource in `icon.rc` and the tag in sync. Attach a single `GatewaySwitch-4.2.0-windows-x64.zip` for that version with `gateway-switch.exe` at the root. Use Store or Deflate. Both the ZIP and the executable must fit within 8 MiB each. GitHub must report a SHA-256 digest for the uploaded asset. Preserve the `--updated` startup handshake across releases.
